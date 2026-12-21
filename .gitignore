@@ -28,7 +28,6 @@
 /dist
 
 # --- PWA generated files (rebuilt on npm run build) ---
-/public/sw.js
 /public/sw.js.map
 /public/workbox-*.js
 /public/workbox-*.js.map
@@ -107,3 +106,9 @@ node_modules/
 *.db*
 *.jks
 *.keystore
+
+native/android/build/
+native/android/.gradle/
+*.p8
+*.mobileprovision
+*.provisionprofile

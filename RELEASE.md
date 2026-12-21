@@ -1,0 +1,46 @@
+# Centra release checks
+
+## Current build
+
+The clients target https://api.centraa.cv independently. Public DNS and deployment were left unchanged. Do not use the current builds for private production data until the deployment, migration, provider and device checks below pass. The Android package is signed with a dedicated local release key. The Apple Silicon application is ad hoc signed. It has no Apple Developer ID signature or notarization.
+
+## Installation and updates
+
+- Android 8 or newer. Transfer dist/Centra-release.apk to the intended device. Open the package with Android’s package installer. Permit installation for that source only if appropriate. Compare the checksum with dist/SHA256SUMS. For an update, keep package cv.centraa.app and the original signing identity and increase versionCode. A previous debug-signed build with the same package cannot be upgraded in place. Preserve any pending data before removing a previous installation.
+- Apple Silicon, macOS 13 or newer. The disk image is dist/Centra.dmg. After signing and notarization, mount it, copy Centra to Applications and open it from there. The menu-bar item is the main interface. Quit is explicit. Launch at login may require approval under System Settings. Gatekeeper may block the current ad hoc package. Do not disable Gatekeeper.
+
+## Signing and push
+
+Android release builds use JDK 17, the checked-in Gradle wrapper and SDK 35. Run bash native/release.sh. The local identity is stored outside Git at ~/.local/share/centra/release.p12. The password is stored under cv.centraa.android.release in the login Keychain. Back up the keystore and password separately using protected storage. Never run native/key.sh to replace an existing identity. CI can provide ANDROID_KEYSTORE and CENTRA_PASS via its secret store. Debug builds have a separate .qa application ID and allow HTTP for emulator testing only.
+
+Register cv.centraa.app as an Android app in Firebase. Set the Android client identifiers FIREBASE_APP_ID, FIREBASE_PROJECT_ID, FIREBASE_SENDER_ID and FIREBASE_API_KEY for the build. Restrict the client key to the intended Android package and signing certificate. Mount a server-only Firebase service account with messaging permission at GOOGLE_APPLICATION_CREDENTIALS for the worker. The signed local APK was built without Firebase identifiers. It requires rebuilding with these values for remote delivery.
+
+For macOS, run bash native/mac.sh. Distribution requires Developer ID Application in the signing Keychain, an Apple team, the cv.centraa.mac App ID with push enabled, a Developer ID provisioning profile, an APNs token signing key and a notarytool Keychain profile. Set DEVELOPER_ID, APNS_PROFILE, APNS_TEAM_ID and NOTARY_PROFILE for builds. Supply APNS_KEY_PATH, APNS_KEY_ID and APNS_TEAM_ID separately to the worker. The distribution script signs with hardened runtime, submits the DMG and staples the notarization result. Production APNs is selected. No signing key belongs in the app.
+
+On both platforms grant notification permission, sign in, sync, confirm registration under Settings, schedule a disposable reminder and inspect delivery in foreground, background and terminated states. Confirm duplicate suppression and revocation on physical devices. Local alerts after sync are separate from remote push. Live APNs, FCM, provider token rotation, notification actions and background behavior have not been acceptance tested.
+
+## Repeatable checks
+
+- Install locked dependencies in root, api and qa. Run npm run lint and npm run build from the root, with NEXT_PUBLIC_API_URL=http://localhost:4000 for the local Chrome suite. Run npm --prefix api test and npm --prefix qa test with local Chrome installed. Ports 3000, 4000 and 43898 must be free. The fixtures contain synthetic records. No provider credentials are needed.
+- Run bash qa/mac.sh on macOS. This uses a temporary API, a dedicated cache and a test Keychain entry. It exercises the Swift model independently from the graphical menu.
+- For Android tests use a dedicated disposable ARM API 35 emulator named CentraQA at emulator-5554. Build the debug variant with API_BASE=http://10.0.2.2:43901 and run python3 qa/android.py from the root. This clears only the QA application on that emulator. The test creates a task offline, force-stops the app, verifies the encrypted queue survives and reconnects. Verify the signed release separately with apksigner and installation.
+- Before publication run staging checks for hosted Turso batch and transaction limits, backup restoration, TLS, real encrypted object round trips, login recovery and mail delivery. Confirm the intended domains and test representative redacted statement layouts. No real account data was used for QA.
+
+## Known limits
+
+The new workspace and the preserved Supabase routes are separate. Historical analytics stay in the migration archive. Analytics reports query indexed events on demand and have no dedicated rollup service. Website availability depends on the monitor allowlist. The private object migration requires a local copy of the old bucket. The PDF parser supports a specific row layout and can reject statements with unfamiliar headings, columns, dates or scan quality. INR is the only supported reporting currency.
+
+The native clients provide record access, statements, document operations, alerts, analytics and settings. Advanced web features such as the full project board, all reporting filters, provider connections and detailed document organization do not have complete native equivalents. Offline writes are limited to notes and tasks. Sync retries run while the client is active. The apps do not offer an automatic update service. Offline caches do not include finance or vault contents. No live deployment, production data import, release notarization or third-party delivery has been certified.
+
+## Local verification record
+
+| Area | Observed result |
+|---|---|
+| Web | Production compilation, TypeScript and lint passed. Chrome exercised authentication, persistence after reload, project task movement, habits, expense entry, preferences, keyboard palette, mobile viewport width and logout. |
+| Database and API | Synthetic libSQL integration passed. Coverage includes wrong origin, invalid login, session invalidation after recovery, recovery replay, rejected stale updates, duplicate operation replay, recurrence, transfer pairing, malformed imports, notification deduplication, lock enforcement and encrypted storage against a mock server. |
+| Migration | Repeated synthetic row imports and an encrypted document round trip passed. No access to the production source was used. |
+| Statements | XLSX, text PDF and local OCR on a synthetic scanned PDF passed. No real bank layout was certified. |
+| Android | Signed release APK verified, installed and launched on an API 35 emulator. A separate debug build connected to a local API. Offline task creation, force-stop, encrypted restoration and reconnect passed. |
+| Apple Silicon | Menu-bar executable launched. The Swift model integration passed sign-in, note creation, Keychain-backed cache restore, update and logout. Ad hoc signature and disk image checks passed. |
+| Dependencies | npm audit --omit=dev reported zero known findings for the root and API lockfiles during verification. |
+| External | No live DNS, hosted Turso, private bucket, Resend, Firebase, APNs, Cloudflare, Vercel provider or Apple notarization validation. The Docker daemon was unavailable. API integration ran directly under Node. |

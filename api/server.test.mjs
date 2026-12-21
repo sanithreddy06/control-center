@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { execFile } from "node:child_process";
+import { createClient } from "@libsql/client";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,6 +22,7 @@ test("Private workspace integration", async (t) => {
   await new Promise((resolve) => storage.listen(0, "127.0.0.1", resolve));
   t.after(() => storage.close());
   const env = {
+    ...process.env,
     AWS_REGION: "us-east-1",
     AWS_ACCESS_KEY_ID: "local",
     AWS_SECRET_ACCESS_KEY: crypto.randomUUID(),
@@ -25,7 +30,7 @@ test("Private workspace integration", async (t) => {
     S3_BUCKET: "testing",
     VAULT_KEY: Buffer.alloc(32, 1).toString("base64"),
 
-    ...process.env,
+    RESEND_API_KEY: "",
     PORT: "43898",
     WEB_ORIGIN: "http://localhost:3000",
     TURSO_DATABASE_URL: "file:" + dir + "/test.db",
@@ -125,6 +130,14 @@ test("Private workspace integration", async (t) => {
     dir + "/source.json",
     JSON.stringify({
       users: [{ id: "u", email: login.email }],
+      documents: [
+        {
+          id: "private",
+          user_id: "u",
+          file_path: "u/sample.txt",
+          name: "Sample",
+        },
+      ],
       notes: [{ id: "n", title: "Test", user_id: "u" }],
     }),
   );
@@ -133,14 +146,121 @@ test("Private workspace integration", async (t) => {
       env,
     });
   assert.equal((await (await call("items")).json()).length, 3);
-  await call("items", { kind: "Sites", title: "https://example.invalid" });
-  const track = await fetch("http://127.0.0.1:43898/collect", {
-    method: "POST",
-    headers: { Origin: "https://example.invalid" },
-    body: "pageview",
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(dir + "/u");
+  writeFileSync(dir + "/u/sample.txt", "private sample");
+  await promisify(execFile)(process.execPath, ["migrate-files.mjs", dir], {
+    env,
   });
-  assert.equal(track.status, 204);
-  assert.equal((await (await call("stats")).json())[0].total, 1);
+  assert.ok(!stored.includes("private sample"));
+  await call("unlock", { password: login.password });
+  assert.equal(
+    await (await call("vault/legacy-private")).text(),
+    "private sample",
+  );
+  const site = (
+    await (
+      await call("items", { kind: "Sites", title: "https://example.invalid" })
+    ).json()
+  ).id;
+  const track = () =>
+    fetch("http://127.0.0.1:43898/collect", {
+      method: "POST",
+      headers: { Origin: "https://example.invalid" },
+      body: JSON.stringify({
+        id: site,
+        event: "pageview",
+        session: crypto.randomUUID(),
+        visitor: crypto.randomUUID(),
+        path: "/sample",
+      }),
+    });
+  assert.equal((await track()).status, 403);
+  const db = createClient({ url: env.TURSO_DATABASE_URL });
+  await db.execute({
+    sql: "insert into verified values(?,?,?)",
+    args: [site, "https://example.invalid", Date.now()],
+  });
+  assert.equal((await track()).status, 204);
+  const traffic = await (
+    await call("traffic?until=" + (Date.now() + 1000))
+  ).json();
+  assert.equal(traffic.path[0].views, 1);
+  const task = {
+    kind: "Tasks",
+    title: "Recurring",
+    frequency: "monthly",
+    due: "2024-01-31",
+    operation: crypto.randomUUID(),
+  };
+  const created = await (await call("items", task)).json();
+  assert.equal((await (await call("items", task)).json()).replayed, true);
+  const changed = {
+    ...task,
+    ...created,
+    operation: crypto.randomUUID(),
+    done: true,
+  };
+  assert.equal((await call("items", changed)).status, 200);
+  assert.equal(
+    (await call("items", { ...changed, operation: crypto.randomUUID() }))
+      .status,
+    409,
+  );
+  assert.equal(
+    (await call("items", { ...task, operation: null, project: "missing" }))
+      .status,
+    400,
+  );
+  const all = await (await call("items")).json();
+  assert.ok(all.some((x) => x.due === "2024-02-29"));
+  for (let i = 0; i < 2; i++)
+    execFileSync(process.execPath, ["jobs.mjs"], { env });
+  const inbox = await (await call("notifications")).json();
+  assert.equal(inbox.length, 1);
+  assert.equal(
+    (await call("notifications", { id: inbox[0].id, seen: true })).status,
+    200,
+  );
+  assert.equal((await (await call("notifications")).json())[0].seen, 1);
+  const entries = [];
+  for (const amount of [500, -500])
+    entries.push(
+      await (
+        await call("items", { kind: "Finance", title: "Move", amount })
+      ).json(),
+    );
+  assert.equal((await call("transfer", { entries })).status, 200);
+  assert.equal((await call("transfer", { entries })).status, 409);
+  assert.equal(
+    (await (await call("items")).json()).filter((x) => x.type === "transfer")
+      .length,
+    2,
+  );
+  const recovery = crypto.randomUUID(),
+    newPassword = crypto.randomUUID();
+  await db.execute({
+    sql: "insert into recovery values(1,?,?)",
+    args: [
+      createHash("sha256").update(recovery).digest("hex"),
+      Date.now() + 60000,
+    ],
+  });
+  assert.equal(
+    (await call("reset", { code: recovery, password: newPassword })).status,
+    200,
+  );
+  assert.equal((await call("items")).status, 401);
+  assert.equal(
+    (await call("reset", { code: recovery, password: newPassword })).status,
+    401,
+  );
+  assert.equal((await call("login", login)).status, 401);
+  token = (
+    await (await call("login", { ...login, password: newPassword })).json()
+  ).token;
+  assert.ok(token);
+  db.close();
   assert.equal((await call("logout", {})).status, 200);
   assert.equal((await call("items")).status, 401);
 });

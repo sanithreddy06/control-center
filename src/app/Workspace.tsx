@@ -13,10 +13,15 @@ import "./workspace.css";
 
 const api = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const kinds =
-  "Today Tasks Notes Projects Habits Calendar Exams Bookmarks Knowledge Domains Sites Finance Budgets Goals Reminders Vault".split(
+  "Today Tasks Notes Projects Habits Calendar Exams Bookmarks Knowledge Domains Sites Finance Budgets Goals Reminders Vault Accounts Bills Subscriptions Milestones Notifications Settings".split(
     " ",
   );
 type Item = {
+  [key: string]: string | number | null | undefined;
+  project?: string;
+  parent?: string;
+  start?: string;
+  stage?: string;
   id: string;
   kind: string;
   title: string;
@@ -38,21 +43,46 @@ async function request(
   });
   if (!response.ok)
     throw Error(
-      response.status === 401
-        ? "Sign in to continue."
-        : "Request failed. Check the fields and try again.",
+      response.status === 409
+        ? "Changed on another device. Reload before editing."
+        : response.status === 401
+          ? "Sign in to continue."
+          : "Request failed. Check the fields and try again.",
     );
   return response.json();
 }
 export default function Workspace() {
-  const { setTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const [items, set] = useState<Item[] | null>(null),
     [kind, select] = useState("Today"),
     [query, search] = useState(""),
     [error, warn] = useState(""),
     [edit, open] = useState<Partial<Item> | null>(null);
+  const [palette, toggle] = useState(false);
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        toggle((v) => !v);
+      }
+      if (e.key === "Escape") {
+        toggle(false);
+        open(null);
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
   const [checks, monitor] = useState<
-    { site: string; status: number; ms: number; at: number }[]
+    {
+      site: string;
+      status: number;
+      ms: number;
+      at: number;
+      dns: string;
+      expires: string;
+      error: string;
+    }[]
   >([]);
   const [stats, report] = useState<
     { site: string; event: string; total: number }[]
@@ -71,6 +101,13 @@ export default function Workspace() {
     }
   }
   useEffect(() => {
+    request("/settings")
+      .then(({ settings }) => {
+        if (settings.home && kinds.includes(settings.home))
+          select(settings.home);
+        if (settings.theme) setTheme(settings.theme);
+      })
+      .catch(() => {});
     request("/items")
       .then(set)
       .catch(() => {});
@@ -80,21 +117,23 @@ export default function Workspace() {
     request("/stats")
       .then(report)
       .catch(() => {});
-  }, []);
+  }, [setTheme]);
   const [today] = useState(() =>
     new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
       .toISOString()
       .slice(0, 10),
   );
+  const [bank, pickBank] = useState("");
   const visible = (items || []).filter((x) =>
     query
-      ? [x.title, x.detail, x.kind]
+      ? [x.title, x.detail, x.kind, x.category, x.tags, x.folder, x.url]
           .join(" ")
           .toLowerCase()
           .includes(query.toLowerCase())
       : kind === "Today"
         ? !x.done && (x.kind === "Tasks" || x.due === today)
-        : x.kind === kind,
+        : x.kind === kind &&
+          (kind !== "Finance" || !bank || account(x) === bank),
   );
   const money = (value: number) =>
     (value / 100).toLocaleString("en-IN", {
@@ -124,6 +163,9 @@ export default function Workspace() {
               const data = Object.fromEntries(new FormData(e.currentTarget));
               run(async () => {
                 await request("/login", data);
+                const { settings } = await request("/settings");
+                if (kinds.includes(settings.home)) select(settings.home);
+                if (settings.theme) setTheme(settings.theme);
                 await refresh();
               });
             }}
@@ -149,24 +191,89 @@ export default function Workspace() {
           >
             Request recovery code
           </button>
-          <button
-            onClick={() =>
-              run(async () => {
-                const code = prompt("Recovery code");
-                if (!code) return;
-                const password = prompt("New password (16 or more characters)");
-                if (password) {
-                  await request("/reset", { code, password });
+          <details>
+            <summary>Use recovery code</summary>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const data = Object.fromEntries(new FormData(e.currentTarget));
+                e.currentTarget.reset();
+                run(async () => {
+                  await request("/reset", data);
                   warn("Password updated. Sign in again.");
-                }
-              })
-            }
-          >
-            Use recovery code
-          </button>
+                });
+              }}
+            >
+              <input
+                name="code"
+                autoComplete="one-time-code"
+                required
+                placeholder="Recovery code"
+              />
+              <input
+                name="password"
+                autoComplete="new-password"
+                minLength={16}
+                maxLength={512}
+                type="password"
+                required
+                placeholder="New password (16 or more characters)"
+              />
+              <button>Reset password</button>
+            </form>
+          </details>
         </section>
       ) : (
         <>
+          {palette && (
+            <dialog open>
+              <input
+                autoFocus
+                placeholder="Find or create"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
+              {kinds
+                .filter((k) => k.toLowerCase().includes(query.toLowerCase()))
+                .map((k) => (
+                  <div key={k} className="week">
+                    <button
+                      onClick={() => {
+                        select(k);
+                        search("");
+                        toggle(false);
+                      }}
+                    >
+                      {k}
+                    </button>
+                    {!["Today", "Vault", "Settings", "Notifications"].includes(
+                      k,
+                    ) && (
+                      <button
+                        onClick={() => {
+                          open({ kind: k });
+                          toggle(false);
+                          search("");
+                        }}
+                      >
+                        Create
+                      </button>
+                    )}
+                  </div>
+                ))}
+              {visible.slice(0, 5).map((x) => (
+                <button
+                  key={x.id}
+                  onClick={() => {
+                    open(x);
+                    toggle(false);
+                  }}
+                >
+                  {x.title}
+                </button>
+              ))}
+            </dialog>
+          )}
           <aside>
             <strong>
               <Orbit /> Centra
@@ -185,8 +292,14 @@ export default function Workspace() {
             ))}
             <select
               aria-label="Appearance"
-              defaultValue="dark"
-              onChange={(e) => setTheme(e.target.value)}
+              value={theme || "dark"}
+              onChange={(e) => {
+                const choice = e.target.value;
+                setTheme(choice);
+                run(async () => {
+                  await request("/settings", { theme: choice });
+                });
+              }}
             >
               <option>dark</option>
               <option>light</option>
@@ -197,6 +310,11 @@ export default function Workspace() {
                 run(async () => {
                   await request("/logout", {});
                   set(null);
+                  search("");
+                  select("Today");
+                  toggle(false);
+                  pickBank("");
+                  monitor([]);
                   open(null);
                   report([]);
                 })
@@ -213,7 +331,7 @@ export default function Workspace() {
             />
             <header>
               <h1>{query ? "Results" : kind}</h1>
-              {kind !== "Vault" && (
+              {!["Vault", "Settings", "Notifications"].includes(kind) && (
                 <button
                   className="primary"
                   onClick={() =>
@@ -224,12 +342,34 @@ export default function Workspace() {
                 </button>
               )}
             </header>
+            {kind === "Today" && !query && (
+              <Dashboard
+                items={items}
+                today={today}
+                select={select}
+                checks={checks}
+                money={money}
+              />
+            )}
+            {kind === "Settings" && !query && <Preferences items={items} />}
+            {kind === "Notifications" && !query && <Inbox />}
+            {!query && (
+              <Planner
+                kind={kind}
+                items={items}
+                today={today}
+                open={open}
+                save={(i) => run(() => save(i))}
+              />
+            )}
             {kind === "Vault" && !query && <Vault />}
+            {kind === "Sites" && !query && <Traffic sites={visible} />}
             {kind === "Sites" &&
               checks.map((c) => (
                 <p key={c.site + c.at}>
                   {c.site} · {c.status || "Unavailable"} · {c.ms} ms ·{" "}
-                  {new Date(c.at).toLocaleString()}
+                  {new Date(c.at).toLocaleString()} · {c.dns} {c.error}{" "}
+                  {c.expires && "TLS until " + c.expires}
                 </p>
               ))}
             {kind === "Sites" &&
@@ -240,14 +380,34 @@ export default function Workspace() {
               ))}
             {kind === "Finance" && !query && (
               <>
+                <select
+                  value={bank}
+                  aria-label="Account"
+                  onChange={(e) => pickBank(e.target.value)}
+                >
+                  <option value="">All accounts</option>
+                  {[
+                    ...new Set(
+                      items
+                        .filter(
+                          (x) => x.kind === "Accounts" || x.kind === "Finance",
+                        )
+                        .map((x) =>
+                          x.kind === "Accounts" ? x.title : String(account(x)),
+                        ),
+                    ),
+                  ].map((a) => (
+                    <option key={a}>{a}</option>
+                  ))}
+                </select>
+                <Reports rows={visible} items={items} money={money} />
+                <Transfers rows={visible} refresh={refresh} />
                 <FinanceSummary rows={visible} money={money} />
                 <p>
                   Net cash flow ·{" "}
                   {money(
                     visible.reduce(
-                      (n, x) =>
-                        n +
-                        (/^Transfers?(?: ·|$)/i.test(x.detail) ? 0 : x.amount),
+                      (n, x) => n + (excluded(x) ? 0 : x.amount),
                       0,
                     ),
                   )}
@@ -261,7 +421,11 @@ export default function Workspace() {
                           x.due,
                           x.title,
                           (x.amount / 100).toFixed(2),
-                          ...x.detail.split(" · "),
+                          String(
+                            x.category || x.detail.split(" · ")[0] || "Other",
+                          ),
+                          String(account(x)),
+                          String(x.reference || x.detail.split(" · ")[2] || ""),
                         ]
                           .map(
                             (v, i) =>
@@ -294,7 +458,7 @@ export default function Workspace() {
                       e.target.value = "";
                       if (file)
                         run(async () => {
-                          const account = prompt("Account name");
+                          const account = bank || prompt("Account name");
                           if (!account) return;
                           const ext = file.name.split(".").pop()?.toLowerCase();
                           const csv =
@@ -312,7 +476,9 @@ export default function Workspace() {
                                 " transactions? Skipping " +
                                 preview.duplicates.length +
                                 " possible duplicates.\n" +
-                                JSON.stringify(preview.duplicates),
+                                JSON.stringify(preview.duplicates) +
+                                "\nReview imported rows\n" +
+                                JSON.stringify(preview.preview),
                             )
                           ) {
                             await request("/import", {
@@ -328,15 +494,22 @@ export default function Workspace() {
                 </label>
               </>
             )}
-            {kind !== "Vault" && !visible.length && (
-              <p>{query ? "No matches." : "Nothing here yet."}</p>
-            )}
+            {!["Vault", "Settings", "Notifications"].includes(kind) &&
+              !visible.length && (
+                <p>{query ? "No matches." : "Nothing here yet."}</p>
+              )}
             {visible.map((x) => (
               <article key={x.id}>
                 <button
                   aria-label="Toggle completion"
                   onClick={() =>
-                    run(() => save({ ...x, done: x.done ? 0 : 1 }))
+                    run(() =>
+                      save({
+                        ...x,
+                        done: x.done ? 0 : 1,
+                        stage: x.done ? "Active" : "Done",
+                      }),
+                    )
                   }
                 >
                   {x.done ? <CheckCircle2 /> : <Circle />}
@@ -377,6 +550,9 @@ export default function Workspace() {
                   ...edit,
                   ...Object.fromEntries(f),
                   amount: Math.round(Number(f.get("amount")) * 100),
+                  done: f.has("stage")
+                    ? Number(f.get("stage") === "Done")
+                    : edit.done,
                 }),
               );
             }}
@@ -397,8 +573,16 @@ export default function Workspace() {
               placeholder="Details"
               defaultValue={edit.detail}
             />
+            <Fields x={edit} items={items || []} />
             <input name="due" type="date" defaultValue={edit.due} />
-            {["Finance", "Goals", "Budgets"].includes(edit.kind || "") && (
+            {[
+              "Finance",
+              "Goals",
+              "Budgets",
+              "Accounts",
+              "Bills",
+              "Subscriptions",
+            ].includes(edit.kind || "") && (
               <input
                 name="amount"
                 type="number"
@@ -419,19 +603,43 @@ export default function Workspace() {
 }
 function Vault() {
   const [docs, show] = useState<
-    { id: string; name: string; bytes: number }[] | null
+    | {
+        id: string;
+        name: string;
+        bytes: number;
+        folder?: string;
+        tags?: string;
+        category?: string;
+        expiry?: string;
+        starred?: number;
+      }[]
+    | null
   >(null);
+  const [filter, find] = useState(""),
+    [order, sort] = useState("name"),
+    [preview, view] = useState("");
+  useEffect(
+    () => () => {
+      if (preview) URL.revokeObjectURL(preview);
+    },
+    [preview],
+  );
   const [message, status] = useState("");
+  const unlocked = !!docs;
   useEffect(() => {
-    if (!docs) return;
-    const timer = setTimeout(() => show(null), 900000);
+    if (!unlocked) return;
+    const timer = setTimeout(() => {
+      view("");
+      show(null);
+    }, 900000);
     return () => clearTimeout(timer);
-  }, [docs]);
+  }, [unlocked]);
   async function run(action: () => Promise<void>) {
     status("");
     try {
       await action();
     } catch {
+      view("");
       show(null);
       status(
         "Vault unavailable. Check your password, session and storage settings.",
@@ -439,7 +647,23 @@ function Vault() {
     }
   }
   return (
-    <div>
+    <div
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (docs) {
+          const files = Array.from(e.dataTransfer.files);
+          run(async () => {
+            for (const file of files)
+              await upload(
+                "/vault?name=" + encodeURIComponent(file.name),
+                file,
+              );
+            show(await request("/vault"));
+          });
+        }
+      }}
+    >
       {message}
       {!docs ? (
         <form
@@ -466,6 +690,7 @@ function Vault() {
           <button
             onClick={() =>
               run(async () => {
+                view("");
                 show(null);
                 await request("/vault/lock", {});
               })
@@ -490,39 +715,152 @@ function Vault() {
               }}
             />
           </label>
-          {docs.map((doc) => (
-            <article key={doc.id}>
-              <button
-                className="row"
-                onClick={() =>
-                  run(async () => {
-                    const res = await fetch(api + "/vault/" + doc.id, {
-                      credentials: "include",
-                    });
-                    if (!res.ok) throw Error();
-                    const a = document.createElement("a");
-                    a.download = doc.name;
-                    a.href = URL.createObjectURL(await res.blob());
-                    a.click();
-                    URL.revokeObjectURL(a.href);
-                  })
-                }
-              >
-                {doc.name} · {doc.bytes} bytes
-              </button>
-              <button
-                onClick={() =>
-                  confirm("Delete document permanently?") &&
-                  run(async () => {
-                    await request("/vault/" + doc.id, undefined, "DELETE");
-                    show(await request("/vault"));
-                  })
-                }
-              >
-                Delete
-              </button>
-            </article>
-          ))}
+          <input
+            type="search"
+            placeholder="Search documents, folders or tags"
+            value={filter}
+            onChange={(e) => find(e.target.value)}
+          />
+          <select value={order} onChange={(e) => sort(e.target.value)}>
+            {["name", "expiry", "folder", "favorites"].map((k) => (
+              <option key={k}>{k}</option>
+            ))}
+          </select>
+          {preview && (
+            <>
+              <button onClick={() => view("")}>Close preview</button>
+              <iframe
+                title="Private preview"
+                src={preview}
+                style={{ width: "100%", height: "52vh" }}
+              />
+            </>
+          )}
+          {docs
+            .filter((d) =>
+              [d.name, d.tags, d.folder, d.category]
+                .join(" ")
+                .toLowerCase()
+                .includes(filter.toLowerCase()),
+            )
+            .sort((a, b) =>
+              order === "favorites"
+                ? (b.starred || 0) - (a.starred || 0)
+                : order === "folder"
+                  ? (a.folder || "").localeCompare(b.folder || "")
+                  : order === "expiry"
+                    ? (a.expiry || "").localeCompare(b.expiry || "")
+                    : a.name.localeCompare(b.name),
+            )
+            .map((doc) => (
+              <article key={doc.id}>
+                <button
+                  className="row"
+                  onClick={() =>
+                    run(async () => {
+                      const res = await fetch(api + "/vault/" + doc.id, {
+                        credentials: "include",
+                      });
+                      if (!res.ok) throw Error();
+                      const a = document.createElement("a");
+                      a.download = doc.name;
+                      a.href = URL.createObjectURL(await res.blob());
+                      a.click();
+                      URL.revokeObjectURL(a.href);
+                    })
+                  }
+                >
+                  {doc.starred ? "★ " : ""}
+                  {doc.name} · {doc.bytes} bytes
+                  <small>
+                    {doc.folder} {doc.tags} {doc.expiry}
+                  </small>
+                </button>
+                <details>
+                  <summary>Organize</summary>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const data = Object.fromEntries(
+                        new FormData(e.currentTarget),
+                      );
+                      run(async () => {
+                        await request("/vault/metadata", {
+                          ...data,
+                          id: doc.id,
+                        });
+                        show(await request("/vault"));
+                      });
+                    }}
+                  >
+                    <input
+                      name="folder"
+                      placeholder="Folder/subfolder"
+                      defaultValue={doc.folder}
+                    />
+                    <input
+                      name="tags"
+                      placeholder="Tags"
+                      defaultValue={doc.tags}
+                    />
+                    <input
+                      name="category"
+                      placeholder="Category"
+                      defaultValue={doc.category}
+                    />
+                    <input
+                      name="expiry"
+                      type="date"
+                      defaultValue={doc.expiry}
+                    />
+                    <label>
+                      Favorite
+                      <input
+                        name="starred"
+                        type="checkbox"
+                        defaultChecked={!!doc.starred}
+                      />
+                    </label>
+                    <button>Save</button>
+                  </form>
+                </details>
+                <button
+                  disabled={!/\.(pdf|png|jpe?g|webp)$/i.test(doc.name)}
+                  onClick={() =>
+                    run(async () => {
+                      const res = await fetch(api + "/vault/" + doc.id, {
+                        credentials: "include",
+                      });
+                      if (!res.ok) throw Error();
+                      const ext = doc.name.split(".").pop()?.toLowerCase();
+                      view(
+                        URL.createObjectURL(
+                          new Blob([await res.arrayBuffer()], {
+                            type:
+                              ext === "pdf"
+                                ? "application/pdf"
+                                : "image/" + (ext === "jpg" ? "jpeg" : ext),
+                          }),
+                        ),
+                      );
+                    })
+                  }
+                >
+                  Preview
+                </button>
+                <button
+                  onClick={() =>
+                    confirm("Delete document permanently?") &&
+                    run(async () => {
+                      await request("/vault/" + doc.id, undefined, "DELETE");
+                      show(await request("/vault"));
+                    })
+                  }
+                >
+                  Delete
+                </button>
+              </article>
+            ))}
         </>
       )}
     </div>
@@ -550,15 +888,14 @@ function FinanceSummary({
   let income = 0,
     spent = 0;
   for (const item of rows) {
-    if (
-      !item.due.startsWith(period) ||
-      /^Transfers?(?: ·|$)/i.test(item.detail)
-    )
-      continue;
-    if (item.amount > 0) income += item.amount;
+    if (!item.due.startsWith(period) || excluded(item)) continue;
+    if (item.type === "refund" || item.type === "reversal")
+      spent -= item.amount;
+    else if (item.amount > 0) income += item.amount;
     else {
       spent -= item.amount;
-      const category = item.detail.split(" · ")[0] || "Other";
+      const category =
+        String(item.category || "") || item.detail.split(" · ")[0] || "Other";
       grouped.set(category, (grouped.get(category) || 0) - item.amount);
     }
   }
@@ -585,5 +922,865 @@ function FinanceSummary({
           </p>
         ))}
     </section>
+  );
+}
+function Fields({ x, items }: { x: Partial<Item>; items: Item[] }) {
+  const select = (key: string, options: string[]) => (
+    <label key={key}>
+      {key}
+      <select name={key} defaultValue={String(x[key] || "")}>
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {o || "None"}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const inputs = (names: string) =>
+    names
+      .split(" ")
+      .map((k) => (
+        <input
+          key={k}
+          name={k}
+          aria-label={k}
+          placeholder={k}
+          defaultValue={String(x[k] || "")}
+        />
+      ));
+  const link = (key: string, kind: string) => (
+    <label>
+      {key}
+      <select name={key} defaultValue={String(x[key] || "")}>
+        <option value="">None</option>
+        {items
+          .filter((y) => y.kind === kind && x.id !== y.id && !y.parent)
+          .map((y) => (
+            <option value={y.id} key={y.id}>
+              {y.title}
+            </option>
+          ))}
+      </select>
+    </label>
+  );
+  return (
+    <div className="fields">
+      {x.kind !== "Projects" && link("project", "Projects")}
+      {x.kind === "Tasks" && link("parent", "Tasks")}
+      {["Tasks", "Milestones", "Projects"].includes(x.kind || "") && (
+        <>
+          {select("priority", ["medium", "high", "low"])}
+          {select("stage", ["Planned", "Active", "Blocked", "Done"])}
+          <label>
+            Start
+            <input type="date" name="start" defaultValue={x.start} />
+          </label>
+        </>
+      )}
+      {["Tasks", "Bills", "Subscriptions", "Reminders"].includes(
+        x.kind || "",
+      ) && select("frequency", ["", "daily", "weekly", "monthly", "yearly"])}
+      {inputs("category tags")}
+      {["Notes", "Knowledge", "Bookmarks"].includes(x.kind || "") && (
+        <>
+          {inputs("folder url")}
+          {select("favorite", ["no", "yes"])}
+        </>
+      )}
+      {x.kind === "Domains" && (
+        <>
+          {inputs("registrar registered nameservers dns hosting url status")}
+          {select("renewal", ["manual", "automatic"])}
+        </>
+      )}
+      {x.kind === "Accounts" && inputs("bank accountType")}
+      {x.kind === "Finance" && (
+        <>
+          {inputs("account reference merchant balance posting_date")}
+          {select("type", [
+            "",
+            "posted",
+            "transfer",
+            "refund",
+            "reversal",
+            "failed",
+            "pending",
+          ])}
+        </>
+      )}
+    </div>
+  );
+}
+function Planner({
+  items,
+  kind,
+  today,
+  open,
+  save,
+}: {
+  items: Item[];
+  kind: string;
+  today: string;
+  open: (i: Partial<Item>) => void;
+  save: (i: Item) => void;
+}) {
+  const [focus, choose] = useState(today),
+    [span, range] = useState("month");
+  const [days, track] = useState<{ item: string; day: string }[]>([]);
+  const [events, history] = useState<
+    { item: string; at: number; action: string }[]
+  >([]);
+  const [issue, warn] = useState("");
+  useEffect(() => {
+    if (kind === "Habits")
+      request("/habits")
+        .then(track)
+        .catch(() => warn("Could not load habits"));
+    if (kind === "Projects")
+      request("/history")
+        .then(history)
+        .catch(() => warn("Could not load history"));
+  }, [kind, items]);
+  const offset = (date: string, n: number) =>
+    new Date(Date.parse(date) + 86400000 * n).toISOString().slice(0, 10);
+  const week = Array.from({ length: 7 }, (_, i) => offset(today, i - 6));
+  if (kind === "Habits")
+    return (
+      <>
+        {issue}
+        {items
+          .filter((i) => i.kind === "Habits")
+          .map((x) => (
+            <div key={x.id}>
+              <b>{x.title}</b>
+              <div className="week">
+                {week.map((day) => {
+                  const checked = days.some(
+                    (d) => d.item === x.id && d.day === day,
+                  );
+                  return (
+                    <button
+                      key={day}
+                      aria-pressed={checked}
+                      onClick={async () => {
+                        try {
+                          await request("/habits", {
+                            id: x.id,
+                            day,
+                            checked: !checked,
+                          });
+                          track(await request("/habits"));
+                        } catch {
+                          warn("Unable to save day");
+                        }
+                      }}
+                    >
+                      {day.slice(-2)} {checked ? "✓" : "·"}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+      </>
+    );
+  if (kind === "Calendar")
+    return (
+      <>
+        <input
+          type="date"
+          value={focus}
+          onChange={(e) => choose(e.target.value || today)}
+        />
+        <div className="week">
+          {["day", "week", "month"].map((s) => (
+            <button key={s} aria-pressed={span === s} onClick={() => range(s)}>
+              {s}
+            </button>
+          ))}
+        </div>
+        {items
+          .filter(
+            (x) =>
+              x.due &&
+              (span === "day"
+                ? x.due === focus
+                : span === "week"
+                  ? x.due >= focus && x.due < offset(focus, 7)
+                  : x.due.startsWith(focus.slice(0, 7))),
+          )
+          .sort((a, b) => a.due.localeCompare(b.due))
+          .map((x) => (
+            <button key={x.id} onClick={() => open(x)}>
+              {x.due} · {x.title} · {x.kind}
+            </button>
+          ))}
+      </>
+    );
+  if (kind === "Projects")
+    return (
+      <>
+        {issue}
+        {items
+          .filter((x) => x.kind === "Projects")
+          .map((p) => {
+            const linked = items.filter((x) => x.project === p.id);
+            const tasks = linked.filter((x) =>
+              ["Tasks", "Milestones"].includes(x.kind),
+            );
+            return (
+              <details key={p.id}>
+                <summary>
+                  {p.title} · {tasks.filter((x) => x.done).length}/
+                  {tasks.length} completed
+                </summary>
+                <button onClick={() => open({ kind: "Tasks", project: p.id })}>
+                  Add task
+                </button>
+                <div className="board">
+                  {["Planned", "Active", "Blocked", "Done"].map((stage) => (
+                    <div key={stage}>
+                      <b>{stage}</b>
+                      {linked
+                        .filter(
+                          (x) =>
+                            (x.done ? "Done" : x.stage || "Planned") === stage,
+                        )
+                        .map((x) => (
+                          <div key={x.id}>
+                            <button onClick={() => open(x)}>{x.title}</button>
+                            <select
+                              value={stage}
+                              aria-label="Move"
+                              onChange={(e) =>
+                                save({
+                                  ...x,
+                                  stage: e.target.value,
+                                  done: Number(e.target.value === "Done"),
+                                })
+                              }
+                            >
+                              {["Planned", "Active", "Blocked", "Done"].map(
+                                (s) => (
+                                  <option key={s}>{s}</option>
+                                ),
+                              )}
+                            </select>
+                          </div>
+                        ))}
+                    </div>
+                  ))}
+                </div>
+                {events
+                  .filter(
+                    (e) =>
+                      e.item === p.id || linked.some((x) => x.id === e.item),
+                  )
+                  .slice(0, 8)
+                  .map((e, i) => (
+                    <p key={i}>
+                      {new Date(e.at).toLocaleString()} ·{" "}
+                      {items.find((x) => x.id === e.item)?.title} {e.action}
+                    </p>
+                  ))}
+              </details>
+            );
+          })}
+      </>
+    );
+  return null;
+}
+type SettingsData = {
+  settings: Record<string, string>;
+  email: string;
+  configured: Record<string, boolean>;
+  sessions: {
+    id: string;
+    current: boolean;
+    platform: string;
+    expires: number;
+  }[];
+};
+function Preferences({ items }: { items: Item[] }) {
+  const [data, set] = useState<SettingsData | null>(null),
+    [status, say] = useState("");
+  const { setTheme } = useTheme();
+  useEffect(() => {
+    request("/settings")
+      .then(set)
+      .catch(() => say("Unavailable"));
+  }, []);
+  async function post(path: string, body: object) {
+    try {
+      await request(path, body);
+      set(await request("/settings"));
+      say("Saved");
+    } catch {
+      say("Could not complete this request.");
+    }
+  }
+  if (!data) return <p>{status || "Loading…"}</p>;
+  return (
+    <>
+      <strong>{data.email}</strong>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const values = Object.fromEntries(new FormData(e.currentTarget));
+          await post("/settings", values);
+          setTheme(String(values.theme));
+        }}
+      >
+        <div className="fields">
+          {Object.entries({
+            name: "Profile name",
+            mute: "Muted modules (comma separated)",
+            quietStart: "Quiet from (UTC)",
+            quietEnd: "Quiet until (UTC)",
+          }).map(([k, label]) => (
+            <label key={k}>
+              {label}
+              <input
+                name={k}
+                type={k.startsWith("quiet") ? "time" : "text"}
+                defaultValue={data.settings[k]}
+              />
+            </label>
+          ))}
+          {Object.entries({
+            theme: ["dark", "light", "system"],
+            home: kinds,
+            email: ["on", "off"],
+            push: ["on", "off"],
+            weekly: ["off", "on"],
+          }).map(([k, list]) => (
+            <label key={k}>
+              {k}
+              <select name={k} defaultValue={data.settings[k]}>
+                {list.map((o) => (
+                  <option key={o}>{o}</option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+        <button className="primary">Save preferences</button>
+      </form>
+      <p role="status">{status}</p>
+      <strong>Sessions</strong>
+      {data.sessions.map((s) => (
+        <article key={s.id}>
+          {s.platform} · expires {new Date(s.expires).toLocaleDateString()}
+          {s.current ? (
+            " · this device"
+          ) : (
+            <button onClick={() => post("/sessions/revoke", { id: s.id })}>
+              Revoke
+            </button>
+          )}
+        </article>
+      ))}
+      <strong>Connections</strong>
+      {data.configured.cloudflare && (
+        <button
+          onClick={async () => {
+            try {
+              const zones: Partial<Item>[] = await request(
+                "/providers/cloudflare",
+                {},
+              );
+              if (
+                zones.length &&
+                confirm(
+                  "Import " + zones.length + " missing Cloudflare domains?",
+                )
+              ) {
+                for (const zone of zones)
+                  await request("/items", { kind: "Domains", ...zone });
+                location.reload();
+              } else if (!zones.length) say("No new zones");
+            } catch {
+              say("Check Cloudflare Zone Read access");
+            }
+          }}
+        >
+          Import Cloudflare zones
+        </button>
+      )}
+      {data.configured.vercel && (
+        <button
+          onClick={async () => {
+            try {
+              const result = await request("/providers/vercel");
+              say("Vercel visit count · " + result.count);
+            } catch {
+              say("Check Vercel Analytics access");
+            }
+          }}
+        >
+          Check Vercel traffic
+        </button>
+      )}
+      {Object.entries(data.configured).map(([k, v]) => (
+        <p key={k}>
+          {k} · {v ? "Configured" : "Missing credentials"}
+        </p>
+      ))}
+      <button onClick={() => post("/email/test", {})}>Send test email</button>
+      <button
+        onClick={() => {
+          const link = document.createElement("a");
+          link.download = "centra-records.json";
+          link.href = URL.createObjectURL(
+            new Blob([JSON.stringify(items)], { type: "application/json" }),
+          );
+          link.click();
+          URL.revokeObjectURL(link.href);
+        }}
+      >
+        Export workspace records
+      </button>
+    </>
+  );
+}
+function Inbox() {
+  const [list, set] = useState<
+    {
+      id: string;
+      kind: string;
+      title: string;
+      seen: number;
+      delivery: string;
+      at: number;
+    }[]
+  >([]);
+  const [message, say] = useState("");
+  useEffect(() => {
+    request("/notifications")
+      .then(set)
+      .catch(() => say("Unavailable"));
+  }, []);
+  return (
+    <>
+      {!list.length && <p>{message || "No alerts"}</p>}
+      {list.map((x) => (
+        <article key={x.id}>
+          <button
+            className="row"
+            onClick={async () => {
+              try {
+                await request("/notifications", { id: x.id, seen: !x.seen });
+                set(await request("/notifications"));
+              } catch {
+                say("Unable to update");
+              }
+            }}
+          >
+            <small>
+              {x.kind} · {new Date(x.at).toLocaleString()} ·{" "}
+              {x.delivery || "Inbox"}
+            </small>
+            {x.seen ? x.title : <b>● {x.title}</b>}
+          </button>
+        </article>
+      ))}
+    </>
+  );
+}
+function excluded(x: Item) {
+  return (
+    ["transfer", "failed", "pending"].includes(String(x.type)) ||
+    (!x.type && /^Transfers?(?: ·|$)/i.test(x.detail))
+  );
+}
+function account(x: Item) {
+  return x.account || x.detail.split(" · ")[1] || "Unassigned";
+}
+function Transfers({
+  rows,
+  refresh,
+}: {
+  rows: Item[];
+  refresh: () => Promise<void>;
+}) {
+  const possible = rows
+    .filter(
+      (a) =>
+        a.amount < 0 && !excluded(a) && a.due && account(a) !== "Unassigned",
+    )
+    .flatMap((a) =>
+      rows
+        .filter(
+          (b) =>
+            b.amount === -a.amount &&
+            !excluded(b) &&
+            Math.abs(Date.parse(a.due) - Date.parse(b.due)) <= 2 * 86400000 &&
+            account(a) !== account(b) &&
+            account(b) !== "Unassigned",
+        )
+        .map((b) => [a, b]),
+    );
+  return (
+    <>
+      {possible.map(([a, b]) => (
+        <button
+          key={a.id + b.id}
+          onClick={async () => {
+            if (confirm("Exclude both entries as an internal transfer?")) {
+              try {
+                await request("/transfer", {
+                  entries: [a, b].map((x) => ({
+                    id: x.id,
+                    updated: x.updated,
+                  })),
+                });
+                await refresh();
+              } catch {
+                alert("Refresh and review the entries again.");
+              }
+            }
+          }}
+        >
+          Review transfer · {a.due} · {account(a)} → {account(b)} · ₹
+          {b.amount / 100}
+        </button>
+      ))}
+    </>
+  );
+}
+type Metric = {
+  label: string;
+  visitors: number;
+  sessions: number;
+  views: number;
+  total: number;
+};
+function Traffic({ sites }: { sites: Item[] }) {
+  const [site, pick] = useState(""),
+    [from, start] = useState(""),
+    [until, end] = useState(""),
+    [group, by] = useState("i.title"),
+    [data, set] = useState<Record<string, Metric[]>>({}),
+    [verified, verify] = useState<string[]>([]),
+    [message, say] = useState("");
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams({ site });
+    if (from) params.set("from", String(Date.parse(from)));
+    if (until) params.set("until", String(Date.parse(until) + 86400000));
+    request("/traffic?" + params)
+      .then(({ verified, ...groups }) => {
+        if (active) {
+          verify(verified);
+          set(groups);
+          say("");
+        }
+      })
+      .catch(() => say("Check your date range."));
+    return () => {
+      active = false;
+    };
+  }, [site, from, until]);
+  return (
+    <>
+      <p>{message}</p>
+      {sites.map((s) => (
+        <details key={s.id}>
+          <summary>
+            {s.title} ·{" "}
+            {verified.includes(s.id) ? "Verified" : "Verify ownership"}
+          </summary>
+          <p>
+            Create a TXT record at _centra on this hostname with value centra=
+            {s.id}
+          </p>
+          <button
+            onClick={async () => {
+              try {
+                await request("/verify-site", { id: s.id });
+                verify([...verified, s.id]);
+                say("Verified");
+              } catch {
+                say(
+                  "TXT record unavailable. Check the exact HTTPS origin and DNS record.",
+                );
+              }
+            }}
+          >
+            Check DNS
+          </button>
+          <textarea
+            readOnly
+            value={
+              '<script defer src="' +
+              location.origin +
+              '/centra.js" data-api="' +
+              api +
+              '" data-site="' +
+              s.id +
+              '"></script>'
+            }
+          />
+        </details>
+      ))}
+      <div className="fields">
+        <select
+          aria-label="Site"
+          value={site}
+          onChange={(e) => pick(e.target.value)}
+        >
+          <option value="">All sites</option>
+          {sites.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.title}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Group traffic by"
+          value={group}
+          onChange={(e) => by(e.target.value)}
+        >
+          {Object.keys(data).map((k) => (
+            <option value={k} key={k}>
+              {k === "i.title" ? "Website" : k}
+            </option>
+          ))}
+        </select>
+        <input
+          type="date"
+          aria-label="From"
+          value={from}
+          onChange={(e) => start(e.target.value)}
+        />
+        <input
+          type="date"
+          aria-label="Through"
+          value={until}
+          onChange={(e) => end(e.target.value)}
+        />
+      </div>
+      {(data[group] || []).map((r) => (
+        <article key={r.label}>
+          <b>{r.label || "Unknown"}</b> {r.visitors} visitors · {r.sessions}{" "}
+          sessions · {r.views} views · {r.total} events
+        </article>
+      ))}
+    </>
+  );
+}
+function Dashboard({
+  items,
+  today,
+  select,
+  money,
+  checks,
+}: {
+  items: Item[];
+  today: string;
+  select: (s: string) => void;
+  money: (v: number) => string;
+  checks: { site: string; status: number }[];
+}) {
+  const [alerts, count] = useState(0),
+    [name, setName] = useState(""),
+    [views, track] = useState(0);
+  useEffect(() => {
+    request("/settings")
+      .then((d) => setName(d.settings.name || ""))
+      .catch(() => {});
+    request("/traffic")
+      .then((d) => track(d["'All'"]?.[0]?.views || 0))
+      .catch(() => {});
+    request("/notifications")
+      .then((d) => count(d.filter((n: { seen: number }) => !n.seen).length))
+      .catch(() => {});
+  }, []);
+  const upcoming = items
+    .filter(
+      (x) =>
+        !x.done &&
+        x.due >= today &&
+        [
+          "Calendar",
+          "Reminders",
+          "Bills",
+          "Subscriptions",
+          "Domains",
+          "Milestones",
+          "Exams",
+        ].includes(x.kind),
+    )
+    .sort((a, b) => a.due.localeCompare(b.due));
+  const month = items.filter(
+    (x) =>
+      x.kind === "Finance" &&
+      x.due.startsWith(today.slice(0, 7)) &&
+      !excluded(x),
+  );
+  const received = month
+    .filter(
+      (x) => x.amount > 0 && !["refund", "reversal"].includes(String(x.type)),
+    )
+    .reduce((t, x) => t + x.amount, 0);
+  const net = month.reduce((t, x) => t + x.amount, 0);
+  const latest = [
+    ...new Map([...checks].reverse().map((c) => [c.site, c.status])).values(),
+  ];
+  const hour = new Date().getHours();
+  return (
+    <>
+      <p>
+        Good {hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening"}
+        {name ? ", " + name : ""} ·{" "}
+        {new Date(today + "T12:00").toLocaleDateString("en-IN", {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+        })}
+      </p>
+      <div className="overview">
+        {[
+          [
+            "Projects",
+            items.filter((x) => x.kind === "Projects" && !x.done).length +
+              " active",
+          ],
+          ["Notifications", alerts + " unread"],
+          ["Finance", money(net) + " net"],
+          ["Sites", views + " views"],
+        ].map(([k, v]) => (
+          <button key={k} onClick={() => select(k)}>
+            <small>{k}</small>
+            <b>{v}</b>
+          </button>
+        ))}
+      </div>
+      {month.length > 0 && (
+        <p>
+          This month · {money(received)} received · {money(received - net)}{" "}
+          spent
+        </p>
+      )}
+      {latest.length > 0 && (
+        <p>
+          {latest.filter((s) => s >= 200 && s < 400).length} of {latest.length}{" "}
+          checked websites available
+        </p>
+      )}
+      {upcoming.length > 0 && (
+        <details open>
+          <summary>Coming up</summary>
+          {upcoming.slice(0, 6).map((x) => (
+            <button key={x.id} onClick={() => select(x.kind)}>
+              {x.due} · {x.title}
+            </button>
+          ))}
+        </details>
+      )}
+      {items.some((x) => x.kind === "Notes") && (
+        <details>
+          <summary>Recent notes</summary>
+          {items
+            .filter((x) => x.kind === "Notes")
+            .slice(0, 4)
+            .map((x) => (
+              <button key={x.id} onClick={() => select(x.kind)}>
+                {x.title}
+              </button>
+            ))}
+        </details>
+      )}
+      <strong>Open tasks and today’s deadlines</strong>
+    </>
+  );
+}
+function Reports({
+  rows,
+  items,
+  money,
+}: {
+  rows: Item[];
+  items: Item[];
+  money: (n: number) => string;
+}) {
+  const [key, choose] = useState("Account");
+  const totals = new Map<
+    string,
+    { received: number; spent: number; count: number; months: Set<string> }
+  >();
+  const clean = rows.filter((i) => !excluded(i));
+  for (const x of clean) {
+    const label =
+      key === "Account"
+        ? String(account(x))
+        : key === "Month"
+          ? x.due.slice(0, 7)
+          : key === "Year"
+            ? x.due.slice(0, 4)
+            : String(x.merchant || x.title);
+    const row = totals.get(label) || {
+      received: 0,
+      spent: 0,
+      count: 0,
+      months: new Set<string>(),
+    };
+    if (x.amount > 0 && !["refund", "reversal"].includes(String(x.type)))
+      row.received += x.amount;
+    else row.spent -= x.amount;
+    row.count++;
+    row.months.add(x.due.slice(0, 7));
+    totals.set(label, row);
+  }
+  return (
+    <details>
+      <summary>Comparisons and recurring payments</summary>
+      <select value={key} onChange={(e) => choose(e.target.value)}>
+        {["Account", "Merchant", "Month", "Year"].map((k) => (
+          <option key={k}>{k}</option>
+        ))}
+      </select>
+      {[...totals]
+        .sort(([a, x], [b, y]) =>
+          key === "Merchant" ? y.spent - x.spent : b.localeCompare(a),
+        )
+        .map(([label, r]) => (
+          <article key={label}>
+            {label || "Undated"} · {money(r.received)} in · {money(r.spent)} out
+            · {r.count} entries{" "}
+            {key === "Merchant" && r.months.size >= 3
+              ? "· possibly recurring"
+              : ""}
+          </article>
+        ))}
+      <strong>Largest expenses</strong>
+      {clean
+        .filter((x) => x.amount < 0)
+        .sort((a, b) => a.amount - b.amount)
+        .slice(0, 5)
+        .map((x) => (
+          <p key={x.id}>
+            {x.title} · {money(-x.amount)}
+          </p>
+        ))}
+      {items
+        .filter((x) => x.kind === "Budgets")
+        .map((b) => {
+          const total = clean
+            .filter(
+              (x) =>
+                x.amount < 0 &&
+                x.due.startsWith(b.due.slice(0, 7)) &&
+                (!b.category || b.category === x.category),
+            )
+            .reduce((t, x) => t - x.amount, 0);
+          return (
+            <p key={b.id}>
+              {b.title} · {money(total)} of {money(b.amount)}
+            </p>
+          );
+        })}
+    </details>
   );
 }

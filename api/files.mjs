@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import {
   S3Client,
   PutObjectCommand,
@@ -92,10 +93,45 @@ export async function files(app, sql) {
     await sql("delete from unlocked where session=?", req.session.id);
     res.json({ ok: true });
   });
+  await sql(
+    "create table if not exists document_meta(item text primary key, folder text,tags text,category text,expiry text,starred integer)",
+  );
+  app.post("/vault/metadata", async (req, res) => {
+    const {
+      id,
+      folder = "",
+      tags = "",
+      category = "",
+      expiry = "",
+      starred,
+    } = req.body;
+    if (
+      ![folder, tags, category, expiry].every(
+        (x) => typeof x === "string" && x.length < 500,
+      )
+    )
+      return res.sendStatus(400);
+    const result = await sql(
+      "insert or replace into document_meta select id,?,?,?,?,? from documents where id=? and owner=?",
+      folder,
+      tags,
+      category,
+      expiry,
+      starred ? 1 : 0,
+      id,
+      req.session.owner,
+    );
+    if (!result.rowsAffected) return res.sendStatus(404);
+    res.json({ ok: true });
+  });
   app.get("/vault", async (req, res) =>
     res.json(
-      (await sql("select * from documents where owner=?", req.session.owner))
-        .rows,
+      (
+        await sql(
+          "select d.*,m.* from documents d left join document_meta m on m.item=d.id where d.owner=?",
+          req.session.owner,
+        )
+      ).rows,
     ),
   );
   app.post("/vault", raw, async (req, res) => {
@@ -177,9 +213,13 @@ export async function extract(type, buffer) {
   if (type === "xlsx") return readSheet(buffer);
   if (type !== "pdf") throw Error("Unsupported file");
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  let worker;
   const task = getDocument({
     data: new Uint8Array(buffer),
     isEvalSupported: false,
+    standardFontDataUrl: fileURLToPath(
+      new URL("./node_modules/pdfjs-dist/standard_fonts/", import.meta.url),
+    ),
     useSystemFonts: false,
     disableFontFace: true,
   });
@@ -194,6 +234,30 @@ export async function extract(type, buffer) {
         if (!item.str) continue;
         const y = Math.round(item.transform[5]);
         lines.set(y, ((lines.get(y) || "") + " " + item.str).trim());
+      }
+      if (!lines.size) {
+        if (pdf.numPages > 20) throw Error("Too many scanned pages");
+        const { createCanvas } = await import("@napi-rs/canvas");
+        const { createWorker } = await import("tesseract.js");
+        const { default: language } = await import("@tesseract.js-data/eng");
+        const viewport = page.getViewport({ scale: 2.5 });
+        if (viewport.width * viewport.height > 12000000)
+          throw Error("Oversized scan");
+        const canvas = createCanvas(
+          Math.ceil(viewport.width),
+          Math.ceil(viewport.height),
+        );
+        await page.render({ canvasContext: canvas.getContext("2d"), viewport })
+          .promise;
+        worker ??= await createWorker("eng", 1, {
+          langPath: language.langPath,
+          gzip: true,
+          cacheMethod: "none",
+        });
+        const { data } = await worker.recognize(canvas.toBuffer("image/png"));
+        if (!data.text.trim()) throw Error("No readable rows");
+        for (const line of data.text.split("\n"))
+          lines.set(lines.size, line.trim());
       }
       for (const line of lines.values()) {
         if (!line || /^date\s+description\s+amount(\s+reference)?$/i.test(line))
@@ -212,6 +276,7 @@ export async function extract(type, buffer) {
     }
     return rows;
   } finally {
+    await worker?.terminate();
     await task.destroy();
   }
 }

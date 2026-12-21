@@ -2,48 +2,48 @@
 
 Everything, in one place.
 
-## Deployment
+## Deployment and release status
 
-The implementation is partial. Retain the original database and storage until migration and acceptance testing finish. The previous deployment is documented in [LEGACY.md](LEGACY.md).
+The website, web client, Android app and macOS menu-bar app can be built separately. The new workspace uses the independent API. No live deployment, provider verification or production migration has been performed. Keep the previous service and data until the new installation passes acceptance checks. See [legacy configuration](LEGACY.md) and [release checks](RELEASE.md).
 
-| Component | Deployment | Configuration |
-| --- | --- | --- |
+| Component | Project or process | Configuration |
+|---|---|---|
 | Public site | Vercel static project rooted at website | centraa.cv |
 | Private workspace | Vercel Next.js project at repository root, npm ci and npm run build | app.centraa.cv with NEXT_PUBLIC_API_URL=https://api.centraa.cv |
-| API | Container built with api as build context, port 4000, GET /health | api.centraa.cv with WEB_ORIGIN=https://app.centraa.cv |
-| Reminders | Scheduled process in API image running node jobs.mjs every hour | Due dates use UTC days |
-| Website checks | Scheduled process in API image running node monitor.mjs every five minutes | MONITOR_ORIGINS contains approved exact HTTPS origins separated by commas |
+| API | Container with api as build context, port 4000, GET /health | api.centraa.cv with WEB_ORIGIN=https://app.centraa.cv |
+| Delivery | Scheduled process in API image running node jobs.mjs every ten minutes | Due dates and quiet hours use UTC |
+| Website checks | Scheduled process running node monitor.mjs every five minutes | MONITOR_ORIGINS contains comma-separated exact HTTPS origins approved by the operator |
 
-Configure HTTPS and a stable host for the API before client cutover. Set trusted ingress limits on request size and traffic. Run a single replica until shared rate limiting is configured. Use distinct databases, keys and buckets per environment. Avoid passing API secrets to web builds. The original protected dashboard remains available when NEXT_PUBLIC_SUPABASE_URL is set and NEXT_PUBLIC_API_URL is absent. Legacy routes still need Supabase, Auth.js and a unique AUTH_SECRET. The new root workspace uses the separate API. Do not publish the old routes without a secure Auth.js configuration.
+Set up the API before the clients. Use separate secrets, buckets, databases and hostnames in each environment. Set NODE_ENV=production and terminate HTTPS at a trusted gateway. Allow requests up to 8 MB plus HTTP overhead and limit request frequency. Only set TRUST_PROXY_HOPS when every incoming path traverses the configured number of proxies, which must replace untrusted forwarded headers. Use one replica until the in-memory rate limiter is replaced with a shared implementation.
 
-## Service accounts
+The original dashboard is available to existing installations through the previous configuration. When NEXT_PUBLIC_SUPABASE_URL is set and NEXT_PUBLIC_API_URL is absent, the root redirects to the previous dashboard. Legacy routes still require Supabase and Auth.js and do not share sessions with the new client. Do not provide legacy credentials to new deployments. Set a separate high-entropy AUTH_SECRET for legacy Auth.js middleware. Use only the required variables from [.env.example](.env.example). No private server variable belongs in a client build.
 
-- Create a Turso database and supply its libsql URL and database-scoped token as TURSO_DATABASE_URL and TURSO_AUTH_TOKEN to the API and jobs. Startup creates missing tables. For local development use file:centra.db and no token. Run npm ci and npm start from api with the environment set. Run npm run dev from the repository root with NEXT_PUBLIC_API_URL=http://localhost:4000. Local WEB_ORIGIN is http://localhost:3000.
-- On first API startup only, provide BOOTSTRAP_EMAIL and a unique BOOTSTRAP_PASSWORD of 16 to 512 characters through the secret manager. Remove both after login. The single admin row prevents another bootstrap. Browser sessions use HttpOnly cookies. Native apps receive bearer tokens. POST /revoke with authenticated JSON invalidates all sessions.
-- Verify the sender domain in Resend. Set RESEND_API_KEY and EMAIL_FROM on the API and jobs. Recovery codes expire after 15 minutes. A reset invalidates all sessions. Confirm delivery before depending on recovery.
-- Provision a private S3-compatible bucket. Grant read, write and delete only under centra/. Set AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_BUCKET and optional S3_ENDPOINT. Set VAULT_KEY to 32 random bytes encoded as base64. Back it up separately. Losing the key prevents document recovery. Files are encrypted with AES-GCM before upload. Metadata remains in libSQL. Reauthentication grants 15 minutes of access.
-- Add a Sites item with an exact origin such as https://example.org. Include the following script on that origin. The server accepts simple event names and counts by origin. Origin matching cannot establish site ownership or prevent fabricated events.
+## API accounts and data
 
-```html
-<script defer src="https://app.centraa.cv/centra.js" data-api="https://api.centraa.cv"></script>
-```
+1. Create an empty Turso database. Supply TURSO_DATABASE_URL and TURSO_AUTH_TOKEN to the API and scheduled processes. Startup initializes tables and indexes. For local testing use file:centra.db, no token, and WEB_ORIGIN=http://localhost:3000. Run npm ci and npm start inside api with environment variables loaded. Run npm run dev at the root with NEXT_PUBLIC_API_URL=http://localhost:4000.
+2. Set BOOTSTRAP_EMAIL and a random BOOTSTRAP_PASSWORD of 16 to 512 characters only for the initial API start. Remove both after first login. The single admin row prevents a second bootstrap. Web sessions use HttpOnly cookies. Native sessions use bearer tokens. Settings lists active devices and can revoke individual sessions. An authenticated JSON POST to /revoke invalidates every session.
+3. Configure a private S3-compatible bucket. Grant object read, put and delete under centra/ only. Set AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_BUCKET, optional S3_ENDPOINT and VAULT_KEY. The latter must be 32 random bytes encoded as base64. Back it up separately. Files use AES-GCM. Metadata stays in libSQL. Reauthentication grants 15 minutes of access.
+4. Add centraa.cv in Resend and use the provider-issued DNS records for DKIM and SPF on the indicated hosts. Avoid duplicate SPF records. Configure a DMARC policy on _dmarc.centraa.cv with monitoring before enforcement. Verify the domain, set RESEND_API_KEY and EMAIL_FROM=notifications@centraa.cv on API and jobs, and use Settings to send a test. Sending-domain verification does not create an inbox. A successful password reset invalidates sessions.
+5. Schedule both jobs externally, starting after schema setup. Notification targets are deduplicated by reminder and channel. The worker retries failed deliveries up to five times and shows status in the inbox. Quiet hours and muted modules affect new deliveries. Monitor process exit codes separately.
 
-## Migration and recovery
+## Analytics and infrastructure
 
-Use a private JSON export outside the repository with one array per Supabase table keyed by table name. Include one users row matching the bootstrap email. Run node migrate.mjs /private/export.json from api against a fresh staging database after startup. It validates ownership and archives source rows excluding the two named password hash fields. Treat the archive as sensitive. It maps notes, todos, exams, bookmarks and calendar_events into workspace items. It checks archived payload equality and mapped IDs on reread. Existing target records are skipped. A mismatch requires investigation before cutover. Large exports may exceed hosted batch limits. Documents and analytics are archived metadata only. Object bytes must still be migrated and verified. No live migration has run.
+Create a Sites record with an exact origin such as https://example.org without a path or trailing slash. Publish the indicated TXT value at _centra on that hostname. Verify in Sites, then copy its generated tag into the document head. For React or Next.js, load once in the root layout. The script handles history navigation. Custom events take simple event names such as window.centra("signup"). Never include personal details, form values or financial information in events or paths.
 
-Before a release, pause writes, retain a database snapshot, versioned private object backup and independent key backup. Restore to isolated infrastructure first. Validate counts, sample content, owner identity, login, document decryption and transaction totals before switching the API environment. Roll back by restoring the previous database, matching bucket and key together.
+The API validates the site ID and origin against a DNS-verified record. Browser origins are not proof of a human visitor. Identifiers are pseudonymous and stored by the site in browser storage. Obtain consent where needed before loading the tracker. It respects Do Not Track and Global Privacy Control. RETENTION_DAYS defaults to 90 for raw events. Enable TRUST_EDGE_COUNTRY only when a trusted ingress sets the country header. Aggregations are computed on demand. Benchmark hosted query cost and latency against expected traffic before enabling high-volume sites.
+
+Optional Settings connections use the [Cloudflare zone list](https://developers.cloudflare.com/api/zones/methods/list/) with CLOUDFLARE_READ_TOKEN and the [Vercel Web Analytics API](https://vercel.com/changelog/web-analytics-api) with VERCEL_READ_TOKEN, VERCEL_PROJECT_ID and optional VERCEL_TEAM_ID. Grant only read access. Cloudflare imports missing zones after confirmation. Vercel reports a provider count separately. Registrar information remains manual. The monitor uses HEAD requests and checks DNS and TLS for explicitly configured origins only. Sites that reject HEAD may report failures.
+
+## Data migration and recovery
+
+Keep a read-only Supabase export and private object copy outside the repository. Supply a JSON object keyed by table name containing arrays of rows including IDs, one users record matching the bootstrap email, and the original owner IDs. Run node migrate.mjs /private/export.json from api on an isolated staging database after API startup. The importer validates ownership, archives source rows excluding named password hashes, and maps tasks, notes, calendar events, bookmarks and exams into workspace records. It compares archive payloads and checks mapped IDs. Treat the archive as private. Existing records are skipped. Check target counts and investigate any mismatch before cutover. Historical analytics are archived separately.
+
+Run node migrate-files.mjs /private/bucket-copy with files in the original user-id subdirectories. The destination must support conditional object creation. It verifies size when available, encrypts each document, reads it back, authenticates it and compares bytes before adding metadata. No source data is deleted. Large exports must be staged within hosted batch and transaction limits. Production scale and limits have not been validated.
+
+To recover, pause writes, restore a database snapshot and corresponding private bucket versions to isolated infrastructure and recover the matching vault key. Verify owner identity, counts, sample content, decryption, transaction totals and login. Switch the API to the validated restore only after testing. Retain the old database, objects and key together for rollback.
 
 ## Finance
 
-CSV and the first XLSX sheet require date,description,amount with optional reference,category. Use ISO dates and signed amounts in INR. PDF support is limited to text rows with ISO date, description, signed decimal amount and optional reference. Other layouts and scans need additional parsers. The API processes statement bytes in memory. Confirm the preview before writing. Imports are limited to 1000 rows. Duplicate fingerprints include account, date, amount, reference and description. Review skipped entries and enter genuine repeats manually. Use Transfers as the category to exclude internal movements. Automatic reconciliation is incomplete.
+Use CSV or an XLSX first sheet with date, description, signed amount in INR or debit and credit columns. Optional fields include reference, category, posting_date, balance, merchant, currency and type. Use ISO dates. Text and scanned PDF support is limited to lines containing ISO date, description, signed decimal amount and optional reference. OCR runs locally on the backend with bundled English data. Review every extracted value. No bank-specific accuracy guarantee is made. The API keeps uploads in memory, separate from vault storage. Limit imports to 1,000 rows and 8 MB, with a 1 MB JSON limit on the extracted payload. Scanned PDFs have a 20-page limit.
 
-## Native clients
-
-Run bash native/mac.sh on an Apple Silicon Mac with Swift and bash native/android.sh with JDK 17, SDK 35, build-tools 35.0.0 and an Android debug keystore. API_BASE defaults to https://api.centraa.cv. Outputs are dist/Centra-mac.zip and dist/Centra-debug.apk. The Mac app is ad hoc signed and has no notarization. The APK uses a development key. Neither is a store release.
-
-The native clients list records, create tasks, toggle completion, cache an encrypted snapshot and request local notification permission on sync. Offline edits, full module parity, device management and APNs/FCM delivery remain unfinished. Provider credentials alone will not enable push.
-
-## Verification and remaining work
-
-Run npm run lint and npm run build in the root and npm test in api. Integration tests use a disposable database and mock object storage. Device QA, remote Turso transactions and service limits, delivery providers, production DNS, release signing and live data integrity remain unverified. Projects, goals, budgets, habits and domains use basic records. Advanced workflows, comprehensive analytics, provider integrations, push, offline conflict resolution and feature parity remain open.
+Duplicate fingerprints use account, date, amount, reference and description. Preview reports skips. Enter genuine repeated transactions manually. Review equal and opposite transfers across distinct accounts within two days before excluding both atomically. Transactions marked failed or pending are excluded. Use type posted to reverse a mistaken transfer classification on each record.

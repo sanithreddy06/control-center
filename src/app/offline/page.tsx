@@ -13,7 +13,7 @@ export default function OfflinePage() {
         <p className="mt-2 text-sm text-neutral-500">
           Centra requires an internet connection for most features.
         </p>
-        <Link href="/dashboard" className="mt-6 inline-block">
+        <Link href="/" className="mt-6 inline-block">
           <Button>Try Again</Button>
         </Link>
       </div>

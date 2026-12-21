@@ -122,3 +122,103 @@
     gap: 0;
   }
 }
+.centra dialog {
+  max-height: 90dvh;
+  overflow: auto;
+  z-index: 3;
+}
+.centra .fields,
+.centra .board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.centra select {
+  background: var(--card);
+  color: inherit;
+  border: 1px solid var(--border);
+  padding: 8px;
+  border-radius: 8px;
+  max-width: 100%;
+}
+.fields select {
+  width: 100%;
+}
+.centra .week {
+  display: flex;
+  gap: 6px;
+  overflow: auto;
+}
+.centra details {
+  background: var(--card);
+  padding: 16px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+}
+.centra summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.centra .board > div {
+  background: var(--background);
+  padding: 14px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.centra .overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 10px;
+  margin: 20px 0;
+}
+.centra .overview button {
+  display: grid;
+  text-align: left;
+  padding: 18px;
+  gap: 4px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+.centra .overview button:hover {
+  border-color: var(--accent);
+}
+.centra .overview b {
+  font-size: 19px;
+  letter-spacing: -0.5px;
+}
+.centra .overview small {
+  font-weight: 600;
+  margin: 0;
+}
+.centra details button {
+  overflow-wrap: anywhere;
+}
+.centra aside {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow: auto;
+  background: var(--background);
+  z-index: 1;
+}
+.centra section {
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .centra aside {
+    height: auto;
+    flex-shrink: 0;
+  }
+  .centra .week button {
+    padding: 6px;
+  }
+  .centra .board {
+    grid-template-columns: 1fr;
+  }
+  .centra article {
+    flex-wrap: wrap;
+  }
+}

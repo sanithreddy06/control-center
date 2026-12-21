@@ -1,0 +1,1 @@
+{"name":"centra-qa","private":true,"type":"module","scripts":{"test":"node scan.mjs && node excel.mjs && node browser.mjs"},"dependencies":{"pdf-lib":"^1.17.1","playwright-core":"^1.66.1","write-excel-file":"^4.1.21"}}

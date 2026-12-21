@@ -1,3 +1,7 @@
+import { providers } from "./providers.mjs";
+import { tracker, reporting } from "./analytics.mjs";
+import { notifications } from "./notifications.mjs";
+import { records } from "./records.mjs";
 import { files } from "./files.mjs";
 import { send } from "./mail.mjs";
 import express from "express";
@@ -23,6 +27,7 @@ await db.batch(
     "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, owner INTEGER, kind TEXT, title TEXT, detail TEXT, due TEXT, done INTEGER, amount INTEGER, fingerprint TEXT, updated INTEGER, UNIQUE(owner,fingerprint))",
     "CREATE INDEX IF NOT EXISTS timeline ON items(owner,updated)",
     "CREATE TABLE IF NOT EXISTS audit(event TEXT, at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS diagnostics(site text,at integer,dns text,expires text,error text,primary key(site,at))",
     "CREATE TABLE IF NOT EXISTS checks(site text,at integer,status integer,ms integer)",
     "CREATE INDEX IF NOT EXISTS check_time ON checks(site,at)",
     "CREATE TABLE IF NOT EXISTS visits(site TEXT,event TEXT,at INTEGER)",
@@ -35,8 +40,8 @@ if (
   env.BOOTSTRAP_PASSWORD &&
   !(await sql("select id from admin")).rows.length
 ) {
-  if (env.BOOTSTRAP_PASSWORD.length < 16)
-    throw Error("Bootstrap password too short");
+  if (env.BOOTSTRAP_PASSWORD.length < 16 || env.BOOTSTRAP_PASSWORD.length > 512)
+    throw Error("Invalid bootstrap password length");
   await sql(
     "insert or ignore into admin values(1,?,?)",
     env.BOOTSTRAP_EMAIL.toLowerCase(),
@@ -45,6 +50,10 @@ if (
 }
 const app = express();
 const web = env.WEB_ORIGIN || "http://localhost:3000";
+if (env.NODE_ENV === "production" && !web.startsWith("https://"))
+  throw Error("Production WEB_ORIGIN requires HTTPS");
+if (env.TRUST_PROXY_HOPS && /^[1-5]$/.test(env.TRUST_PROXY_HOPS))
+  app.set("trust proxy", Number(env.TRUST_PROXY_HOPS));
 const cookie = {
   httpOnly: true,
   secure: web.startsWith("https:"),
@@ -60,24 +69,7 @@ app.get("/health", async (req, res) => {
   await sql("select 1");
   res.json({ ok: true });
 });
-app.post(
-  "/collect",
-  rateLimit({ limit: 120, windowMs: 60000 }),
-  express.text(),
-  async (req, res) => {
-    const site = req.headers.origin;
-    if (
-      !site ||
-      !(await sql("select id from items where kind='Sites' and title=?", site))
-        .rows.length ||
-      typeof req.body !== "string" ||
-      !/^[-\w.]{1,60}$/.test(req.body)
-    )
-      return res.sendStatus(400);
-    await sql("insert into visits values(?,?,?)", site, req.body, Date.now());
-    res.sendStatus(204);
-  },
-);
+await tracker(app, sql);
 app.use(
   (req, res, next) => {
     if (
@@ -136,6 +128,10 @@ app.post("/reset", limit, async (req, res) => {
       args: [digest],
     });
     await tx.execute("delete from sessions");
+    await tx.execute({
+      sql: "insert into notifications values(?,1,'Security','Password changed. All sessions revoked.',?,0)",
+      args: [randomUUID(), Date.now()],
+    });
     await tx.commit();
     res.json({ ok: true });
   } finally {
@@ -166,7 +162,7 @@ app.post("/login", limit, async (req, res) => {
     user.id,
     Date.now() + maxAge,
   );
-  res.cookie("centra", token, { ...cookie, maxAge });
+  if (req.headers.origin) res.cookie("centra", token, { ...cookie, maxAge });
   res.json(req.headers.origin ? { ok: true } : { token });
 });
 app.use(async (req, res, next) => {
@@ -187,6 +183,8 @@ app.use(async (req, res, next) => {
   next();
 });
 await files(app, sql);
+providers(app, sql);
+await notifications(app, db, sql);
 app.post("/logout", async (req, res) => {
   await sql("delete from sessions where id=?", req.session.id);
   res.clearCookie("centra", cookie).json({ ok: true });
@@ -195,21 +193,13 @@ app.post("/revoke", async (req, res) => {
   await sql("delete from sessions where owner=?", req.session.owner);
   res.clearCookie("centra", cookie).json({ ok: true });
 });
-app.get("/items", async (req, res) =>
-  res.json(
-    (
-      await sql(
-        "select * from items where owner=? order by updated desc",
-        req.session.owner,
-      )
-    ).rows,
-  ),
-);
+await records(app, db, sql);
+reporting(app, sql);
 app.get("/checks", async (req, res) =>
   res.json(
     (
       await sql(
-        "select site,status,ms,at from checks where site in (select title from items where kind='Sites' and owner=?) order by at desc limit 20",
+        "select site,status,ms,at,dns,expires,error from checks left join diagnostics using(site,at) where site in (select title from items where kind='Sites' and owner=?) order by at desc limit 20",
         req.session.owner,
       )
     ).rows,
@@ -226,65 +216,6 @@ app.get("/stats", async (req, res) =>
     ).rows,
   ),
 );
-const kinds =
-  "Tasks Notes Projects Habits Calendar Exams Bookmarks Knowledge Domains Sites Finance Budgets Goals Reminders".split(
-    " ",
-  );
-app.post("/items", async (req, res) => {
-  const {
-    id,
-    kind,
-    title,
-    detail = "",
-    due = "",
-    done = false,
-    amount = 0,
-  } = req.body;
-  if (
-    !kinds.includes(kind) ||
-    typeof title !== "string" ||
-    !title.trim() ||
-    title.length > 500 ||
-    typeof detail !== "string" ||
-    detail.length > 50000 ||
-    typeof due !== "string" ||
-    due.length > 30 ||
-    !Number.isSafeInteger(amount)
-  )
-    return res.sendStatus(400);
-  const values = [
-    kind,
-    title.trim(),
-    detail,
-    due,
-    done ? 1 : 0,
-    amount,
-    Date.now(),
-    req.session.owner,
-  ];
-  if (id) {
-    const result = await sql(
-      "update items set kind=?,title=?,detail=?,due=?,done=?,amount=?,updated=? where owner=? and id=?",
-      ...values,
-      id,
-    );
-    if (!result.rowsAffected) return res.sendStatus(404);
-  } else
-    await sql(
-      "insert into items(kind,title,detail,due,done,amount,updated,owner,id) values(?,?,?,?,?,?,?,?,?)",
-      ...values,
-      randomUUID(),
-    );
-  res.json({ ok: true });
-});
-app.delete("/items/:id", async (req, res) => {
-  await sql(
-    "delete from items where owner=? and id=?",
-    req.session.owner,
-    req.params.id,
-  );
-  res.json({ ok: true });
-});
 app.post("/import", async (req, res) => {
   const { csv, account, commit } = req.body;
   if (typeof csv !== "string" || typeof account !== "string" || !account.trim())
@@ -292,7 +223,8 @@ app.post("/import", async (req, res) => {
   let rows;
   try {
     rows = parse(csv, {
-      columns: true,
+      columns: (headers) =>
+        headers.map((h) => h.trim().toLowerCase().replace(/\s+/g, "_")),
       trim: true,
       bom: true,
       skip_empty_lines: true,
@@ -309,15 +241,40 @@ app.post("/import", async (req, res) => {
       )
     ).rows.map((x) => x.fingerprint),
   );
+  const preview = [],
+    statement = hash(csv);
   const batch = [],
     review = [];
   for (const {
     date,
     description,
-    amount,
+    amount: raw,
     reference = "",
     category = "Other",
+    balance = "",
+    posting_date = "",
+    currency = "INR",
+    type = "",
+    merchant = "",
+    credit = "",
+    debit = "",
   } of rows) {
+    if (credit && debit && Number(credit) && Number(debit))
+      return res.sendStatus(400);
+    const amount = raw || (Number(debit) ? "-" + debit : credit);
+    if (
+      ![
+        "",
+        "posted",
+        "failed",
+        "pending",
+        "refund",
+        "reversal",
+        "transfer",
+      ].includes(type) ||
+      currency !== "INR"
+    )
+      return res.sendStatus(400);
     if (
       !/^\d{4}-\d\d-\d\d$/.test(date) ||
       !Number.isFinite(Date.parse(date)) ||
@@ -341,10 +298,29 @@ app.post("/import", async (req, res) => {
       continue;
     }
     seen.add(key);
+    const id = randomUUID();
+    preview.push({ date, description, amount, reference, category });
+    batch.push({
+      sql: "insert into attributes(item,data) values(?,?)",
+      args: [
+        id,
+        JSON.stringify({
+          account,
+          reference,
+          category,
+          balance,
+          posting_date,
+          currency,
+          type,
+          merchant,
+          statement,
+        }),
+      ],
+    });
     batch.push({
       sql: "insert into items values(?,?,?,?,?,?,?,?,?,?)",
       args: [
-        randomUUID(),
+        id,
         req.session.owner,
         "Finance",
         description,
@@ -358,7 +334,7 @@ app.post("/import", async (req, res) => {
     });
   }
   if (commit === true && batch.length) await db.batch(batch, "write");
-  res.json({ count: batch.length, duplicates: review });
+  res.json({ count: preview.length, duplicates: review, preview });
 });
 app.use((err, req, res, next) =>
   res.headersSent ? next(err) : res.sendStatus(err.status === 400 ? 400 : 500),
