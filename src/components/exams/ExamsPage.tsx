@@ -28,7 +28,8 @@ export function ExamsPage() {
   }, [showArchived]);
 
   useEffect(() => {
-    fetchExams();
+    const timer = setTimeout(fetchExams, 0);
+    return () => clearTimeout(timer);
   }, [fetchExams]);
 
   const openCreate = () => {

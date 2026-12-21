@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { useTheme } from "next-themes";
 import { useSession } from "next-auth/react";
 import { isThemePreference, type ThemePreference } from "@/lib/theme";
@@ -8,11 +8,7 @@ import { isThemePreference, type ThemePreference } from "@/lib/theme";
 export function useThemePreference() {
   const { theme, setTheme } = useTheme();
   const { update } = useSession();
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
   const setPreference = useCallback(
     (preference: ThemePreference) => {

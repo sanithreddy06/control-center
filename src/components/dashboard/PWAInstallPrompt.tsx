@@ -29,19 +29,18 @@ export function PWAInstallPrompt() {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const [visible, setVisible] = useState(false);
-  const [isStandalone, setIsStandalone] = useState(true);
+
   const [showIosHint, setShowIosHint] = useState(false);
 
   useEffect(() => {
     const standalone = isStandaloneMode();
-    setIsStandalone(standalone);
+
 
     if (standalone || localStorage.getItem(DISMISS_KEY) === "true") return;
 
     if (isIosDevice()) {
-      setShowIosHint(true);
-      setVisible(true);
-      return;
+      const timer = setTimeout(() => { setShowIosHint(true); setVisible(true); }, 500);
+      return () => clearTimeout(timer);
     }
 
     const handler = (e: Event) => {
@@ -68,7 +67,7 @@ export function PWAInstallPrompt() {
     setVisible(false);
   };
 
-  if (!visible || isStandalone) return null;
+  if (!visible) return null;
 
   return (
     <div className="fixed bottom-20 left-4 right-4 z-40 mx-auto max-w-md rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-lg dark:border-neutral-800 dark:bg-neutral-900 md:bottom-6 md:left-auto md:right-6">
@@ -81,14 +80,14 @@ export function PWAInstallPrompt() {
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="font-medium">Install Control Center</p>
+          <p className="font-medium">Install Centra</p>
           {showIosHint ? (
             <p className="mt-1 text-sm text-neutral-500">
               Tap the Share button in Safari, then choose{" "}
               <span className="font-medium text-neutral-700 dark:text-neutral-300">
                 Add to Home Screen
               </span>{" "}
-              to open Control Center as a standalone app.
+              to open Centra as a standalone app.
             </p>
           ) : (
             <p className="mt-1 text-sm text-neutral-500">

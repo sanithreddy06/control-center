@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, serverErrorResponse, unauthorizedResponse, badRequestResponse } from "@/lib/auth/helpers";
 import { createAdminClient } from "@/lib/supabase/client";
 import { calendarEventSchema } from "@/lib/validators";
-import { format } from "date-fns";
 
 export async function GET(request: NextRequest) {
   let user;

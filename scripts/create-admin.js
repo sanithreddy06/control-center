@@ -5,19 +5,20 @@
  * Requires SUPABASE_SERVICE_ROLE_KEY and NEXT_PUBLIC_SUPABASE_URL in .env.local
  */
 
-const bcrypt = require("bcryptjs");
-const { createClient } = require("@supabase/supabase-js");
-require("dotenv").config({ path: ".env.local" });
+import bcrypt from "bcryptjs";
+import { createClient } from "@supabase/supabase-js";
+import dotenv from "dotenv";
+dotenv.config({ path: ".env.local" });
 
 const SALT_ROUNDS = 12;
 
 async function main() {
   const email = process.argv[2] || "sanith@saisanithreddy.online";
-  const password = process.argv[3];
-  const name = process.argv[4] || "Sai Sanith Reddy";
+  const password = process.env.BOOTSTRAP_PASSWORD;
+  const name = process.argv[3] || "Sai Sanith Reddy";
 
   if (!password) {
-    console.error("Usage: node scripts/create-admin.js <email> <password> [name]");
+    console.error("Usage: node scripts/create-admin.js <email> [name] with BOOTSTRAP_PASSWORD set");
     process.exit(1);
   }
 

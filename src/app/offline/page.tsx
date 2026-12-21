@@ -11,7 +11,7 @@ export default function OfflinePage() {
         </div>
         <h1 className="text-xl font-semibold">You&apos;re Offline</h1>
         <p className="mt-2 text-sm text-neutral-500">
-          Control Center requires an internet connection for most features.
+          Centra requires an internet connection for most features.
         </p>
         <Link href="/dashboard" className="mt-6 inline-block">
           <Button>Try Again</Button>

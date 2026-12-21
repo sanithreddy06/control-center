@@ -45,7 +45,7 @@ export function Sidebar() {
     <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:border-r lg:border-neutral-200/80 lg:bg-white/50 lg:dark:border-neutral-800 lg:dark:bg-neutral-950/50">
       <div className="flex h-16 items-center gap-2 border-b border-neutral-200/80 px-6 dark:border-neutral-800">
         <Logo size={32} />
-        <span className="font-semibold tracking-tight">Control Center</span>
+        <span className="font-semibold tracking-tight">Centra</span>
       </div>
       <nav className="flex-1 space-y-1 p-4">
         {items.map((item) => {

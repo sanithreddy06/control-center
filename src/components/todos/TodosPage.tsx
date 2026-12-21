@@ -40,7 +40,8 @@ export function TodosPage() {
   }, [search, filter]);
 
   useEffect(() => {
-    fetchTodos();
+    const timer = setTimeout(fetchTodos, 0);
+    return () => clearTimeout(timer);
   }, [fetchTodos]);
 
   const openCreate = () => {

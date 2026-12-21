@@ -39,7 +39,7 @@ export function Logo({ size = 32, className }: LogoProps) {
     // eslint-disable-next-line @next/next/no-img-element
     <img
       src={LOGO_SRC}
-      alt="Control Center logo"
+      alt="Centra logo"
       width={size}
       height={size}
       className={cn("shrink-0 rounded-lg object-contain", className)}

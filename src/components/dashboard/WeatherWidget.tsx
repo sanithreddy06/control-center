@@ -22,9 +22,8 @@ export function WeatherWidget() {
 
   useEffect(() => {
     if (!navigator.geolocation) {
-      setError(true);
-      setLoading(false);
-      return;
+      const frame = requestAnimationFrame(() => { setError(true); setLoading(false); });
+      return () => cancelAnimationFrame(frame);
     }
 
     let intervalId: ReturnType<typeof setInterval>;

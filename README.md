@@ -1,137 +1,49 @@
-# Control Center
+# Centra
 
-Personal digital hub for **Sai Sanith Reddy** — a premium, minimalistic web application at [control.saisanithreddy.online](https://control.saisanithreddy.online).
+Everything, in one place.
 
-## Features
+## Deployment
 
-- **Authentication** — Login-only access with bcrypt password hashing (admin-created accounts)
-- **Dashboard** — Greeting, clock, weather, summary cards, quick access modules
-- **Notes** — Google Keep-style notes with rich text, categories, pin & search
-- **Todos** — Tasks with due dates, priorities, and completion tracking
-- **Documents Vault** — Secure file storage with separate vault password
-- **Exams** — Exam tracking with automatic archiving after exam date
-- **Calendar** — Monthly view with exams, todos, birthdays, and events
-- **Bookmarks** — Categorized links with favorites
-- **Universal Search** — Search across notes, todos, exams, and bookmarks
-- **Analytics** — Owner-only traffic dashboard for all subdomains
-- **Settings** — Theme (light/dark/system), profile, password & vault management
-- **PWA** — Installable on mobile and desktop with offline fallback
+The implementation is partial. Retain the original database and storage until migration and acceptance testing finish. The previous deployment is documented in [LEGACY.md](LEGACY.md).
 
-## Tech Stack
+| Component | Deployment | Configuration |
+| --- | --- | --- |
+| Public site | Vercel static project rooted at website | centraa.cv |
+| Private workspace | Vercel Next.js project at repository root, npm ci and npm run build | app.centraa.cv with NEXT_PUBLIC_API_URL=https://api.centraa.cv |
+| API | Container built with api as build context, port 4000, GET /health | api.centraa.cv with WEB_ORIGIN=https://app.centraa.cv |
+| Reminders | Scheduled process in API image running node jobs.mjs every hour | Due dates use UTC days |
+| Website checks | Scheduled process in API image running node monitor.mjs every five minutes | MONITOR_ORIGINS contains approved exact HTTPS origins separated by commas |
 
-- Next.js 16 (App Router) + TypeScript
-- Tailwind CSS 4
-- Supabase (PostgreSQL + Storage)
-- NextAuth v5 + bcrypt
-- Vercel deployment
+Configure HTTPS and a stable host for the API before client cutover. Set trusted ingress limits on request size and traffic. Run a single replica until shared rate limiting is configured. Use distinct databases, keys and buckets per environment. Avoid passing API secrets to web builds. The original protected dashboard remains available when NEXT_PUBLIC_SUPABASE_URL is set and NEXT_PUBLIC_API_URL is absent. Legacy routes still need Supabase, Auth.js and a unique AUTH_SECRET. The new root workspace uses the separate API. Do not publish the old routes without a secure Auth.js configuration.
 
-## Getting Started
+## Service accounts
 
-### 1. Clone and install
-
-```bash
-cd control-center
-npm install
-```
-
-### 2. Set up Supabase
-
-1. Create a free project at [supabase.com](https://supabase.com)
-2. Run the SQL migration in `supabase/migrations/001_initial_schema.sql` via the SQL Editor
-3. Create a **Storage bucket** named `documents` (private)
-4. Copy your project URL and API keys
-
-### 3. Environment variables
-
-Copy `.env.example` to `.env.local` and fill in:
-
-```env
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-AUTH_SECRET=generate-with-openssl-rand-base64-32
-AUTH_URL=http://localhost:3000
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-```
-
-Generate `AUTH_SECRET`:
-
-```bash
-openssl rand -base64 32
-```
-
-### 4. Create admin account
-
-```bash
-npm run create-admin -- your@email.com YourSecurePassword "Sai Sanith Reddy"
-```
-
-### 5. Run locally
-
-```bash
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000)
-
-## Deploy to Vercel
-
-1. Push to GitHub
-2. Import project in [Vercel](https://vercel.com)
-3. Add all environment variables from `.env.local`
-4. Set `AUTH_URL` and `NEXT_PUBLIC_APP_URL` to `https://control.saisanithreddy.online`
-5. Deploy
-
-### Custom domain
-
-Add `control.saisanithreddy.online` in Vercel → Settings → Domains.
-
-## Cross-domain Analytics
-
-Add this script to `saisanithreddy.online` and all subdomains:
+- Create a Turso database and supply its libsql URL and database-scoped token as TURSO_DATABASE_URL and TURSO_AUTH_TOKEN to the API and jobs. Startup creates missing tables. For local development use file:centra.db and no token. Run npm ci and npm start from api with the environment set. Run npm run dev from the repository root with NEXT_PUBLIC_API_URL=http://localhost:4000. Local WEB_ORIGIN is http://localhost:3000.
+- On first API startup only, provide BOOTSTRAP_EMAIL and a unique BOOTSTRAP_PASSWORD of 16 to 512 characters through the secret manager. Remove both after login. The single admin row prevents another bootstrap. Browser sessions use HttpOnly cookies. Native apps receive bearer tokens. POST /revoke with authenticated JSON invalidates all sessions.
+- Verify the sender domain in Resend. Set RESEND_API_KEY and EMAIL_FROM on the API and jobs. Recovery codes expire after 15 minutes. A reset invalidates all sessions. Confirm delivery before depending on recovery.
+- Provision a private S3-compatible bucket. Grant read, write and delete only under centra/. Set AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_BUCKET and optional S3_ENDPOINT. Set VAULT_KEY to 32 random bytes encoded as base64. Back it up separately. Losing the key prevents document recovery. Files are encrypted with AES-GCM before upload. Metadata remains in libSQL. Reauthentication grants 15 minutes of access.
+- Add a Sites item with an exact origin such as https://example.org. Include the following script on that origin. The server accepts simple event names and counts by origin. Origin matching cannot establish site ownership or prevent fabricated events.
 
 ```html
-<script src="https://control.saisanithreddy.online/analytics.js" defer></script>
+<script defer src="https://app.centraa.cv/centra.js" data-api="https://api.centraa.cv"></script>
 ```
 
-Or host `public/analytics.js` on each site.
+## Migration and recovery
 
-## PWA Icons
+Use a private JSON export outside the repository with one array per Supabase table keyed by table name. Include one users row matching the bootstrap email. Run node migrate.mjs /private/export.json from api against a fresh staging database after startup. It validates ownership and archives source rows excluding the two named password hash fields. Treat the archive as sensitive. It maps notes, todos, exams, bookmarks and calendar_events into workspace items. It checks archived payload equality and mapped IDs on reread. Existing target records are skipped. A mismatch requires investigation before cutover. Large exports may exceed hosted batch limits. Documents and analytics are archived metadata only. Object bytes must still be migrated and verified. No live migration has run.
 
-Generate PNG icons:
+Before a release, pause writes, retain a database snapshot, versioned private object backup and independent key backup. Restore to isolated infrastructure first. Validate counts, sample content, owner identity, login, document decryption and transaction totals before switching the API environment. Roll back by restoring the previous database, matching bucket and key together.
 
-```bash
-node scripts/generate-icons.js
-```
+## Finance
 
-## Project Structure
+CSV and the first XLSX sheet require date,description,amount with optional reference,category. Use ISO dates and signed amounts in INR. PDF support is limited to text rows with ISO date, description, signed decimal amount and optional reference. Other layouts and scans need additional parsers. The API processes statement bytes in memory. Confirm the preview before writing. Imports are limited to 1000 rows. Duplicate fingerprints include account, date, amount, reference and description. Review skipped entries and enter genuine repeats manually. Use Transfers as the category to exclude internal movements. Automatic reconciliation is incomplete.
 
-```
-src/
-├── app/
-│   ├── (app)/          # Protected app routes
-│   ├── api/            # API routes
-│   ├── login/          # Login page
-│   └── offline/        # PWA offline fallback
-├── components/         # UI components
-├── lib/                # Utilities, auth, Supabase
-└── types/              # TypeScript types
-supabase/
-└── migrations/         # Database schema
-scripts/
-├── create-admin.js     # Seed admin user
-└── generate-icons.js   # PWA icon generator
-```
+## Native clients
 
-## Security Notes
+Run bash native/mac.sh on an Apple Silicon Mac with Swift and bash native/android.sh with JDK 17, SDK 35, build-tools 35.0.0 and an Android debug keystore. API_BASE defaults to https://api.centraa.cv. Outputs are dist/Centra-mac.zip and dist/Centra-debug.apk. The Mac app is ad hoc signed and has no notarization. The APK uses a development key. Neither is a store release.
 
-- No public signup — accounts created via `create-admin` script only
-- Passwords hashed with bcrypt (12 rounds)
-- Document vault uses separate password
-- File uploads restricted to PDF, images, and Word docs (max 10MB)
-- All routes protected by NextAuth middleware
-- Analytics page restricted to admin role
+The native clients list records, create tasks, toggle completion, cache an encrypted snapshot and request local notification permission on sync. Offline edits, full module parity, device management and APNs/FCM delivery remain unfinished. Provider credentials alone will not enable push.
 
-## License
+## Verification and remaining work
 
-Private — © 2026 Sai Sanith Reddy
+Run npm run lint and npm run build in the root and npm test in api. Integration tests use a disposable database and mock object storage. Device QA, remote Turso transactions and service limits, delivery providers, production DNS, release signing and live data integrity remain unverified. Projects, goals, budgets, habits and domains use basic records. Advanced workflows, comprehensive analytics, provider integrations, push, offline conflict resolution and feature parity remain open.

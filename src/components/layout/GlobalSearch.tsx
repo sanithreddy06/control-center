@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
 import { SearchResult } from "@/types";
-import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/Badge";
 
 const typeLabels: Record<string, string> = {

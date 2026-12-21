@@ -24,7 +24,7 @@ export function DynamicGreeting({ name }: DynamicGreetingProps) {
       <h1 className="text-3xl font-semibold tracking-tight">
         {greeting.text}, {firstName} {greeting.emoji}
       </h1>
-      <p className="mt-1 text-neutral-500">Welcome back to Control Center</p>
+      <p className="mt-1 text-neutral-500">Welcome back to Centra</p>
     </div>
   );
 }

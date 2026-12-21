@@ -1,11 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, serverErrorResponse, unauthorizedResponse, badRequestResponse } from "@/lib/auth/helpers";
-import { createAdminClient } from "@/lib/supabase/client";
 
 export async function GET(request: NextRequest) {
-  let user;
   try {
-    user = await requireAuth();
+    await requireAuth();
   } catch {
     return unauthorizedResponse();
   }

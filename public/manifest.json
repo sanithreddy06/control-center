@@ -1,9 +1,9 @@
 {
-  "name": "Control Center",
-  "short_name": "Control",
-  "description": "Personal digital hub for Sai Sanith Reddy",
+  "name": "Centra",
+  "short_name": "Centra",
+  "description": "Everything, in one place.",
   "id": "/",
-  "start_url": "/dashboard",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui", "browser"],

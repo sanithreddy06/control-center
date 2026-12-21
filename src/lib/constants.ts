@@ -1,4 +1,4 @@
-export const APP_NAME = "Control Center";
+export const APP_NAME = "Centra";
 export const APP_VERSION = "1.0.0";
 
 export const NOTE_CATEGORIES = [

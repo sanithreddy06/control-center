@@ -18,15 +18,15 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Control Center",
-  description: "Personal digital hub for Sai Sanith Reddy",
+  title: "Centra",
+  description: "Everything, in one place.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "Control Center",
+    title: "Centra",
   },
-  applicationName: "Control Center",
+  applicationName: "Centra",
   formatDetection: {
     telephone: false,
   },

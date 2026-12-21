@@ -56,7 +56,8 @@ export function CalendarPage() {
   }, [currentDate]);
 
   useEffect(() => {
-    fetchEvents();
+    const timer = setTimeout(fetchEvents, 0);
+    return () => clearTimeout(timer);
   }, [fetchEvents]);
 
   const monthStart = startOfMonth(currentDate);

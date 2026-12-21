@@ -36,7 +36,8 @@ export function BookmarksPage() {
   }, [search, category, favoritesOnly]);
 
   useEffect(() => {
-    fetchBookmarks();
+    const timer = setTimeout(fetchBookmarks, 0);
+    return () => clearTimeout(timer);
   }, [fetchBookmarks]);
 
   const openCreate = () => {

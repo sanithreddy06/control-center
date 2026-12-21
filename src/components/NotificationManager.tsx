@@ -41,7 +41,7 @@ async function checkReminders() {
 
     if (messages.length === 0) return;
 
-    new Notification("Control Center Reminder", {
+    new Notification("Centra Reminder", {
       body: messages.slice(0, 3).join("\n"),
       icon: "/icons/icon-192.png",
       tag: "cc-daily-reminder",

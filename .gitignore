@@ -102,3 +102,8 @@ Desktop.ini
 *.local
 *.bak
 *.orig
+
+node_modules/
+*.db*
+*.jks
+*.keystore

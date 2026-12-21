@@ -12,7 +12,7 @@ export const authConfig: NextAuthConfig = {
     authorized({ auth, request }) {
       const { pathname } = request.nextUrl;
       const isLoggedIn = !!auth?.user;
-      const isPublicRoute = ["/login", "/offline"].includes(pathname);
+      const isPublicRoute = ["/", "/login", "/offline", "/centra.js"].includes(pathname);
       const isApiAuth = pathname.startsWith("/api/auth");
       const isApiTrack = pathname === "/api/analytics/track";
       const isApiHealth = pathname === "/api/health";

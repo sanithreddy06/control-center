@@ -10,7 +10,7 @@ export function ThemeScript() {
   var key = ${JSON.stringify(THEME_STORAGE_KEY)};
   try {
     var stored = localStorage.getItem(key);
-    var preference = stored ? JSON.parse(stored) : "system";
+    var preference = stored ? JSON.parse(stored) : "dark";
     var root = document.documentElement;
     var systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     var isDark =

@@ -1,3 +1,4 @@
+import { proof, validProof } from "./vault-proof";
 import { cookies } from "next/headers";
 import {
   VAULT_COOKIE,
@@ -17,16 +18,20 @@ function cookieBaseOptions() {
 
 export async function isVaultUnlocked(userId: string): Promise<boolean> {
   const cookieStore = await cookies();
-  return cookieStore.get(VAULT_COOKIE)?.value === userId;
+  return validProof(userId, cookieStore.get(VAULT_COOKIE)?.value);
 }
 
 export async function setVaultUnlocked(userId: string) {
   const cookieStore = await cookies();
-  cookieStore.set(VAULT_COOKIE, userId, {
-    ...cookieBaseOptions(),
-    maxAge: VAULT_INACTIVITY_SECONDS,
-    path: VAULT_COOKIE_PATH,
-  });
+  cookieStore.set(
+    VAULT_COOKIE,
+    proof(userId, Date.now() + VAULT_INACTIVITY_SECONDS * 1000),
+    {
+      ...cookieBaseOptions(),
+      maxAge: VAULT_INACTIVITY_SECONDS,
+      path: VAULT_COOKIE_PATH,
+    },
+  );
 }
 
 export async function clearVaultSession() {

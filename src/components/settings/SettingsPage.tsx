@@ -37,7 +37,8 @@ export function SettingsPage() {
   const [notificationsOn, setNotificationsOn] = useState(false);
 
   useEffect(() => {
-    setNotificationsOn(notificationsEnabled());
+    const frame = requestAnimationFrame(() => setNotificationsOn(notificationsEnabled()));
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   useEffect(() => {
@@ -166,7 +167,7 @@ export function SettingsPage() {
             <Bell className="h-4 w-4" /> Notifications
           </h2>
           <p className="mb-4 text-sm text-neutral-500">
-            Get reminders for tasks due today and upcoming exams when Control Center is open.
+            Get reminders for tasks due today and upcoming exams when Centra is open.
           </p>
           <Button
             variant={notificationsOn ? "secondary" : "primary"}

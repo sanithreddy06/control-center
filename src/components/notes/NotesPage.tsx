@@ -35,7 +35,8 @@ export function NotesPage() {
   }, [search, category]);
 
   useEffect(() => {
-    fetchNotes();
+    const timer = setTimeout(fetchNotes, 0);
+    return () => clearTimeout(timer);
   }, [fetchNotes]);
 
   const createNote = async () => {

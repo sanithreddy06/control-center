@@ -3,6 +3,7 @@ import withPWA from "@ducanh2912/next-pwa";
 
 const nextConfig: NextConfig = {
   reactCompiler: true,
+  outputFileTracingRoot: process.cwd(),
   images: {
     remotePatterns: [],
   },

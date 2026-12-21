@@ -48,7 +48,7 @@ export function LoginForm() {
           <div className="mx-auto mb-4 flex justify-center">
             <Logo size={56} />
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight">Control Center</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Centra</h1>
           <p className="mt-1 text-sm text-neutral-500">Sign in to your personal hub</p>
         </div>
 
@@ -80,7 +80,7 @@ export function LoginForm() {
         </form>
 
         <p className="mt-6 text-center text-xs text-neutral-400">
-          © 2026 Sai Sanith Reddy · Control Center v1.0.0
+          © 2026 Sai Sanith Reddy · Centra v1.0.0
         </p>
       </div>
     </div>
