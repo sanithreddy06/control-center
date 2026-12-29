@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 export const kinds =
   "Tasks Notes Projects Habits Calendar Exams Bookmarks Knowledge Domains Sites Finance Budgets Goals Reminders Accounts Bills Subscriptions Milestones".split(
     " ",
@@ -284,25 +284,33 @@ export async function records(app, db, sql) {
             ),
           );
         } else next.setUTCDate(day + (data.frequency === "daily" ? 1 : 7));
-        const following = randomUUID();
-        await run(
-          "insert into items values(?,?,?,?,?,?,0,?,null,?)",
-          following,
-          owner,
-          kind,
-          title,
-          detail,
-          next.toISOString().slice(0, 10),
-          amount,
-          at,
-        );
-        await run(
-          "insert into attributes values(?,?,?,?)",
-          following,
-          project,
-          parent,
-          JSON.stringify(data),
-        );
+        const following = createHash("sha256")
+          .update(JSON.stringify([owner, item, next.toISOString()]))
+          .digest("hex")
+          .slice(0, 32)
+          .replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+        if (
+          !(await run("select id from items where id=?", following)).rows.length
+        ) {
+          await run(
+            "insert into items values(?,?,?,?,?,?,0,?,null,?)",
+            following,
+            owner,
+            kind,
+            title,
+            detail,
+            next.toISOString().slice(0, 10),
+            amount,
+            at,
+          );
+          await run(
+            "insert into attributes values(?,?,?,?)",
+            following,
+            project,
+            parent,
+            JSON.stringify(data),
+          );
+        }
       }
       await tx.commit();
       res.json({ id: item, updated: at });
@@ -316,6 +324,7 @@ export async function records(app, db, sql) {
     await db.batch(
       [
         "update attributes set project=null where project=?",
+        "update revisions set project=null where project=?",
         "update attributes set parent=null where parent=?",
         "delete from attributes where item=?",
         "delete from habit_days where item=?",

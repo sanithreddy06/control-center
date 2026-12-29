@@ -11,6 +11,9 @@ mkdir -p "$app/MacOS"
 cat >"$app/Info.plist" <<PLIST
 <plist version="1.0"><dict><key>APIBase</key><string>http://127.0.0.1:$PORT</string><key>CFBundleExecutable</key><string>Test</string><key>CFBundleIdentifier</key><string>cv.centraa.test</string></dict></plist>
 PLIST
-swiftc -D CENTRA_QA -parse-as-library native/Centra.swift qa/MacTest.swift -o "$app/MacOS/Test"
+mkdir -p "$app/Resources"
+node native/ui/bundle.mjs
+cp dist/workspace/index.html "$app/Resources/"
+swiftc -D CENTRA_QA -parse-as-library native/Centra.swift native/WorkspaceWindow.swift qa/MacTest.swift -o "$app/MacOS/Test"
 kill -0 "$pid"
 "$app/MacOS/Test"

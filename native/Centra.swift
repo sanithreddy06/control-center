@@ -254,11 +254,13 @@ struct Entry: Codable, Identifiable {
     guard panel.runModal() == .OK, let target = panel.url else { return }
     work { try await self.call("/vault/" + doc.id).write(to: target, options: .atomic) }
   }
-  func call(_ path: String, _ body: Data? = nil, _ binary: Bool = false) async throws -> Data {
+  func call(_ path: String, _ body: Data? = nil, _ binary: Bool = false, _ method: String? = nil)
+    async throws -> Data
+  {
     let base = Bundle.main.object(forInfoDictionaryKey: "APIBase") as! String
     var r = URLRequest(url: URL(string: base + path)!)
     r.httpShouldHandleCookies = false
-    r.httpMethod = body == nil ? "GET" : "POST"
+    r.httpMethod = method ?? (body == nil ? "GET" : "POST")
     r.httpBody = body
     r.setValue(
       binary ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type")
@@ -329,6 +331,9 @@ struct Entry: Codable, Identifiable {
           amount = ""
           localSecret = nil
           entries = []
+          #if !CENTRA_QA
+            WorkspaceWindow.shared.close()
+          #endif
           token = ""
           query = ""
           title = ""
@@ -429,6 +434,10 @@ struct Workspace: View {
         SecureField("Password", text: $model.password)
         Button("Sign in") { model.perform("login") }.buttonStyle(.borderedProminent)
       } else {
+        #if !CENTRA_QA
+          Button("Open full workspace") { WorkspaceWindow.shared.open(model) }.keyboardShortcut("o")
+            .buttonStyle(.borderedProminent)
+        #endif
         TextField("Search", text: $model.query)
         Picker("Workspace", selection: $model.module) { ForEach(modules, id: \.self) { Text($0) } }
           .disabled(model.editing != nil)

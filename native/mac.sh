@@ -17,14 +17,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>Centra</string>
 <key>CFBundleIdentifier</key><string>cv.centraa.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>2</string>
-<key>CFBundleShortVersionString</key><string>1.1</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>1.2</string>
 <key>CFBundleIconFile</key><string>Centra.icns</string>
 <key>LSUIElement</key><true/>
 <key>APIBase</key><string>${API_BASE:-https://api.centraa.cv}</string>
 </dict></plist>
 PLIST
-swiftc -parse-as-library -O -target arm64-apple-macos13.0 native/Centra.swift -o "$app/Contents/MacOS/Centra"
+node native/ui/bundle.mjs
+cp dist/workspace/index.html "$app/Contents/Resources/index.html"
+swiftc -parse-as-library -O -target arm64-apple-macos13.0 native/Centra.swift native/WorkspaceWindow.swift -o "$app/Contents/MacOS/Centra"
 if [[ -n "${DEVELOPER_ID:-}" ]]; then
   cp "${APNS_PROFILE:?Missing Developer ID provisioning profile}" "$app/Contents/embedded.provisionprofile"
   cat > "$tmp/entitlements.plist" <<PLIST

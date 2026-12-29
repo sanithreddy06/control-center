@@ -81,6 +81,8 @@ export async function notifications(app, db, sql) {
       "theme",
       "mute",
       "weekly",
+      "lead",
+      "overdue",
       "quietStart",
       "quietEnd",
       "email",

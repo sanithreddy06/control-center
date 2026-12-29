@@ -1,7 +1,9 @@
+import AppKit
 import Foundation
 
 @main struct Integration {
   @MainActor static func main() async throws {
+    _ = NSApplication.shared
     let env = ProcessInfo.processInfo.environment
     let model = Model()
     func waitUntilIdle(_ model: Model) async throws {
@@ -26,6 +28,12 @@ import Foundation
     second.perform("", second.entries[0])
     try await waitUntilIdle(second)
     precondition(second.entries.first?.done == 1)
+    WorkspaceWindow.shared.open(second)
+    let ready = try await WorkspaceWindow.shared.testDashboard()
+    precondition(ready, "Bundled dashboard failed")
+    print("Mac bundled workspace passed")
+    WorkspaceWindow.shared.close()
+    try await waitUntilIdle(second)
     second.perform("logout")
     try await waitUntilIdle(second)
     precondition(Model().token.isEmpty)

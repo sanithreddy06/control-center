@@ -1,3 +1,4 @@
+import { automation } from "./automation.mjs";
 import { providers } from "./providers.mjs";
 import { tracker, reporting } from "./analytics.mjs";
 import { notifications } from "./notifications.mjs";
@@ -11,7 +12,7 @@ import { rateLimit } from "express-rate-limit";
 import { createClient } from "@libsql/client";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import argon from "argon2";
-import { parse } from "csv-parse/sync";
+import { statementRows } from "./statements.mjs";
 
 const env = process.env;
 const db = createClient({
@@ -182,9 +183,10 @@ app.use(async (req, res, next) => {
   req.session = session;
   next();
 });
-await files(app, sql);
+await files(app, sql, db);
 providers(app, sql);
 await notifications(app, db, sql);
+await automation(app, sql);
 app.post("/logout", async (req, res) => {
   await sql("delete from sessions where id=?", req.session.id);
   res.clearCookie("centra", cookie).json({ ok: true });
@@ -222,17 +224,10 @@ app.post("/import", async (req, res) => {
     return res.sendStatus(400);
   let rows;
   try {
-    rows = parse(csv, {
-      columns: (headers) =>
-        headers.map((h) => h.trim().toLowerCase().replace(/\s+/g, "_")),
-      trim: true,
-      bom: true,
-      skip_empty_lines: true,
-    });
-  } catch {
-    return res.sendStatus(400);
+    rows = statementRows(csv);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
   }
-  if (!rows.length || rows.length > 1000) return res.sendStatus(400);
   const seen = new Set(
     (
       await sql(
@@ -248,7 +243,7 @@ app.post("/import", async (req, res) => {
   for (const {
     date,
     description,
-    amount: raw,
+    amount,
     reference = "",
     category = "Other",
     balance = "",
@@ -256,33 +251,7 @@ app.post("/import", async (req, res) => {
     currency = "INR",
     type = "",
     merchant = "",
-    credit = "",
-    debit = "",
   } of rows) {
-    if (credit && debit && Number(credit) && Number(debit))
-      return res.sendStatus(400);
-    const amount = raw || (Number(debit) ? "-" + debit : credit);
-    if (
-      ![
-        "",
-        "posted",
-        "failed",
-        "pending",
-        "refund",
-        "reversal",
-        "transfer",
-      ].includes(type) ||
-      currency !== "INR"
-    )
-      return res.sendStatus(400);
-    if (
-      !/^\d{4}-\d\d-\d\d$/.test(date) ||
-      !Number.isFinite(Date.parse(date)) ||
-      new Date(date).toISOString().slice(0, 10) !== date ||
-      !description ||
-      !/^-?\d{1,10}(\.\d{1,2})?$/.test(amount)
-    )
-      return res.sendStatus(400);
     const cents = Math.round(Number(amount) * 100);
     const key = hash(
       JSON.stringify([
@@ -299,7 +268,15 @@ app.post("/import", async (req, res) => {
     }
     seen.add(key);
     const id = randomUUID();
-    preview.push({ date, description, amount, reference, category });
+    preview.push({
+      date,
+      description,
+      amount,
+      reference,
+      category,
+      type,
+      balance,
+    });
     batch.push({
       sql: "insert into attributes(item,data) values(?,?)",
       args: [

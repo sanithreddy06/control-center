@@ -22,5 +22,9 @@ export async function send(to, subject, text, key) {
     body: JSON.stringify({ from: EMAIL_FROM, to, subject, text, html }),
     signal: AbortSignal.timeout(10000),
   });
-  if (!result.ok) throw Error("Delivery failed");
+  if (!result.ok)
+    throw Object.assign(Error("Delivery failed"), {
+      permanent:
+        result.status < 500 && ![408, 409, 425, 429].includes(result.status),
+    });
 }

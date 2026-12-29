@@ -11,13 +11,19 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 test("Private workspace integration", async (t) => {
   const dir = mkdtempSync(tmpdir() + "/centra-");
+  const objects = new Map();
   let stored;
   const storage = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    if (req.method === "PUT") stored = Buffer.concat(chunks);
-    if (req.method === "DELETE") stored = undefined;
-    res.end(req.method === "GET" ? stored : undefined);
+    if (req.method === "PUT") {
+      stored = Buffer.concat(chunks);
+      objects.set(req.url.split("?")[0], stored);
+    }
+    if (req.method === "DELETE") objects.delete(req.url.split("?")[0]);
+    res.end(
+      req.method === "GET" ? objects.get(req.url.split("?")[0]) : undefined,
+    );
   });
   await new Promise((resolve) => storage.listen(0, "127.0.0.1", resolve));
   t.after(() => storage.close());
@@ -99,6 +105,37 @@ test("Private workspace integration", async (t) => {
     await (await call("vault/" + doc.id)).text(),
     "private contents",
   );
+  const meta = { id: doc.id, tags: "sample", folder: "Personal/QA" };
+  assert.equal(
+    (await call("vault/metadata", { ...meta, project: "not-owned" })).status,
+    400,
+  );
+  assert.equal((await call("vault/metadata", meta)).status, 200);
+  const version = await fetch(
+    "http://127.0.0.1:43898/vault?name=update&previous=" + doc.id,
+    {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/octet-stream",
+      },
+      body: "revised",
+    },
+  );
+  assert.equal(version.status, 200);
+  const versions = await (await call("vault")).json();
+  const latest = versions.find((x) => x.version === 2);
+  assert.equal(latest.series, doc.id);
+  assert.equal(latest.tags, "sample");
+  assert.equal(
+    (await call("vault/metadata", { ...meta, expiry: "2020-01-01" })).status,
+    200,
+  );
+  assert.equal(
+    await (await call("vault/" + doc.id)).text(),
+    "private contents",
+  );
+  assert.equal(await (await call("vault/" + latest.id)).text(), "revised");
   await call("vault/lock", {});
   assert.equal((await call("vault/" + doc.id)).status, 403);
 
@@ -214,15 +251,70 @@ test("Private workspace integration", async (t) => {
   );
   const all = await (await call("items")).json();
   assert.ok(all.some((x) => x.due === "2024-02-29"));
+  for (const done of [false, true]) {
+    const current = (await (await call("items")).json()).find(
+      (x) => x.id === created.id,
+    );
+    assert.equal(
+      (
+        await call("items", {
+          ...task,
+          id: created.id,
+          updated: current.updated,
+          done,
+          operation: crypto.randomUUID(),
+        })
+      ).status,
+      200,
+    );
+  }
+  assert.equal(
+    (await (await call("items")).json()).filter((x) => x.due === "2024-02-29")
+      .length,
+    1,
+  );
   for (let i = 0; i < 2; i++)
     execFileSync(process.execPath, ["jobs.mjs"], { env });
   const inbox = await (await call("notifications")).json();
+  assert.equal(inbox.filter((x) => x.kind === "Vault").length, 0);
   assert.equal(inbox.length, 1);
   assert.equal(
     (await call("notifications", { id: inbox[0].id, seen: true })).status,
     200,
   );
   assert.equal((await (await call("notifications")).json())[0].seen, 1);
+  assert.equal((await call("settings", { lead: "3" })).status, 200);
+  const inThree = new Date(Date.now() + 3 * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  await call("items", {
+    kind: "Bills",
+    title: "Upcoming synthetic bill",
+    due: inThree,
+  });
+  const runScheduler = () =>
+    promisify(execFile)(process.execPath, ["scheduler.mjs", "--once"], {
+      env: { ...env, MONITOR_ORIGINS: "" },
+    });
+  await runScheduler();
+  await runScheduler();
+  const automation = await (await call("automation")).json();
+  assert.equal(automation.runs.length, 2);
+  assert.ok(automation.runs.every((r) => r.status === "success"));
+  const reminders = await (await call("notifications")).json();
+  assert.equal(reminders.filter((r) => r.kind === "Bills").length, 1);
+  await db.execute({
+    sql: "insert into delivery values(?, 'email','failed',5,0)",
+    args: [inbox[0].id],
+  });
+  assert.equal(
+    (await (await call("automation/retry", { id: inbox[0].id })).json()).queued,
+    1,
+  );
+  assert.equal(
+    (await (await call("automation/retry", { id: inbox[0].id })).json()).queued,
+    0,
+  );
   const entries = [];
   for (const amount of [500, -500])
     entries.push(

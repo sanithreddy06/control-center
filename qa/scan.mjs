@@ -17,3 +17,20 @@ pdf
 const result = await extract("pdf", Buffer.from(await pdf.save()));
 assert.equal(result[1][2], "-15.75");
 console.log("Scanned PDF pass");
+const table = await PDFDocument.create();
+const page = table.addPage();
+[
+  ["Date", "Description", "Debit", "Credit", "Balance"],
+  ["04/01/26", "Shop", "20.00", "", "80.00"],
+  ["05/01/26", "Refund", "", "15.00", "95.00"],
+].forEach((row, i) =>
+  row.forEach((v, j) => {
+    if (v) page.drawText(v, { x: 40 + j * 100, y: 600 - i * 25, size: 11 });
+  }),
+);
+const rows = await extract("pdf", Buffer.from(await table.save()));
+assert.deepEqual(
+  rows.slice(1).map((r) => r[2]),
+  ["-20.00", "15.00"],
+);
+console.log("PDF with blank debit and credit cells passed");

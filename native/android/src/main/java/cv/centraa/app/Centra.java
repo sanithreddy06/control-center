@@ -175,6 +175,13 @@ public class Centra extends Activity {
     android.content.Intent intent
   ) {
     super.onActivityResult(code, result, intent);
+    if (code == 21 || code == 22) {
+      if (workspace != null) workspace.result(
+        code,
+        result == RESULT_OK && intent != null ? intent.getData() : null
+      );
+      return;
+    }
     if (
       result != RESULT_OK || intent == null || intent.getData() == null
     ) return;
@@ -352,7 +359,16 @@ public class Centra extends Activity {
     return false;
   }
 
+  Workspace workspace;
+
   void onReady() {
+    button("Open full workspace", v -> {
+      if (!busy && workspace == null) try {
+        workspace = new Workspace(this);
+      } catch (IOException error) {
+        Toast.makeText(this, "Workspace unavailable", Toast.LENGTH_LONG).show();
+      }
+    });
     EditText search = field("Search records");
     search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
     search.setOnEditorActionListener((v, action, event) -> {
@@ -609,9 +625,19 @@ public class Centra extends Activity {
   }
 
   byte[] transfer(String path, byte[] data, boolean binary) throws Exception {
+    return transfer(path, data, binary, data == null ? "GET" : "POST");
+  }
+
+  byte[] transfer(
+    String path,
+    byte[] data,
+    boolean binary,
+    String method
+  ) throws Exception {
     HttpURLConnection c = (HttpURLConnection) new URL(
       Config.API + path
     ).openConnection();
+    c.setRequestMethod(method);
     c.setInstanceFollowRedirects(false);
     c.setConnectTimeout(10000);
     c.setReadTimeout(15000);

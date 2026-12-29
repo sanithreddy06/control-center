@@ -4,14 +4,22 @@ if 'CentraQA' not in sp.check_output([adb,'-s','emulator-5554','emu','avd','name
 def shell(*args):return sp.check_output([adb,'-s','emulator-5554','shell',*args]).decode()
 def tree():
  time.sleep(.55)
- shell('uiautomator','dump','/sdcard/centra-qa.xml')
+ for attempt in range(3):
+  try:
+   shell('uiautomator','dump','/sdcard/centra-qa.xml')
+   break
+  except sp.CalledProcessError:
+   if attempt==2:raise
+   time.sleep(1)
  return list(ET.fromstring(shell('cat','/sdcard/centra-qa.xml')).iter('node'))
 def tap(row):
  x,y,X,Y=map(int,re.findall(r'\d+',row.get('bounds')))
  shell('input','tap',str((x+X)//2),str((y+Y)//2))
 def find(label):
- for r in tree():
-  if label in r.get('text',''):return r
+ for attempt in range(4):
+  for r in tree():
+   if label in r.get('text',''):return r
+  time.sleep(.8)
  raise Exception(label+' not shown')
 def start():
  shell('am','start','-W','-n','cv.centraa.app.qa/cv.centraa.app.Centra')
@@ -28,6 +36,9 @@ with tempfile.TemporaryDirectory() as folder:
   start()
   tap(find('Email'));shell('input','text','qa@example.invalid');shell('input','keyevent','KEYCODE_TAB');shell('input','text',password);shell('input','keyevent','KEYCODE_BACK')
   tap(find('Sign in'));time.sleep(1)
+  tap(find('Open full workspace'));time.sleep(2)
+  find('Open tasks');print('bundled dashboard passed',flush=True)
+  shell('input','keyevent','KEYCODE_BACK');time.sleep(1)
   tap(find('New Tasks'));print('login passed',flush=True)
   proc.terminate();proc.wait()
   tap(find('title'));shell('input','text','OfflineExample');shell('input','keyevent','KEYCODE_BACK')

@@ -15,16 +15,22 @@ await sql(
   now,
 );
 const hash = (s) => createHash("sha256").update(s).digest("hex");
+const prefsByOwner = new Map(
+  (await sql("select owner,data from preferences")).rows.map((x) => [
+    x.owner,
+    JSON.parse(x.data),
+  ]),
+);
 const rows = (
   await sql(
     "select id,owner,kind,title,due from items where kind in ('Reminders','Tasks','Exams','Bills','Subscriptions','Milestones','Projects','Domains','Calendar') and due<>'' and due<=? and done=0",
-    today,
+    new Date(now + 30 * 86400000).toISOString().slice(0, 10),
   )
 ).rows;
 for (const doc of (
   await sql(
-    "select d.id,d.owner,m.expiry from documents d join document_meta m on d.id=m.item where expiry<>'' and expiry<=?",
-    new Date(now + 7 * 86400000).toISOString().slice(0, 10),
+    "select d.id,d.owner,m.expiry from documents d join document_meta m on d.id=m.item where not exists (select 1 from revisions r join revisions newer on newer.series=r.series and newer.version>r.version where r.item=d.id) and expiry<>'' and expiry<=?",
+    new Date(now + 30 * 86400000).toISOString().slice(0, 10),
   )
 ).rows)
   rows.push({
@@ -34,12 +40,26 @@ for (const doc of (
     title: "Private document expiry",
   });
 for (const r of rows) {
+  const prefs = prefsByOwner.get(r.owner) || {};
+  const days = Math.round((Date.parse(r.due) - Date.parse(today)) / 86400000);
+  const lead = Number(prefs.lead ?? (r.kind === "Vault" ? 7 : 0));
+  if (days > 0 && days > lead) continue;
+  const reminder =
+    days > 0
+      ? "upcoming"
+      : days < 0 && prefs.overdue === "daily"
+        ? today
+        : "due";
+
   await sql(
     "insert or ignore into notifications(id,owner,kind,title,at) values(?,?,?,?,?)",
-    hash(r.id + r.due),
+    hash(r.id + r.due + (reminder === "due" ? "" : reminder)),
     r.owner,
     r.kind,
-    r.title + " · " + r.due,
+    r.title +
+      " · " +
+      r.due +
+      (days > 0 ? " · upcoming" : days < 0 ? " · overdue" : ""),
     now,
   );
 }
@@ -101,7 +121,7 @@ for (const n of messages) {
   for (const target of targets) {
     const channel = target.channel;
     const claimed = await sql(
-      "insert into delivery values(?,?,'sending',1,?) on conflict(alert,channel) do update set attempts=attempts+1,status='sending',retry=excluded.retry where status!='sent' and attempts<5 and retry<=?",
+      "insert into delivery values(?,?,'sending',1,?) on conflict(alert,channel) do update set attempts=attempts+1,status='sending',retry=excluded.retry where status not in ('sent','permanent') and attempts<5 and retry<=?",
       n.id,
       channel,
       now + 600000,
@@ -113,15 +133,24 @@ for (const n of messages) {
       if (channel === "email")
         await send(n.email, "Centra · " + n.kind, n.title, n.id);
       else await push(target.platform, target.token, n.id);
-    } catch {
-      status = "failed";
+    } catch (err) {
+      status = err.permanent ? "permanent" : "failed";
     }
     await sql(
-      "update delivery set status=? where alert=? and channel=?",
+      "update delivery set status=?,retry=?+min(3600000,60000*(1<<attempts)) where alert=? and channel=?",
       status,
+      Date.now(),
       n.id,
       channel,
     );
   }
 }
+await sql(
+  "delete from unlocked where expiry<=? or session not in(select id from sessions)",
+  now,
+);
+await sql("delete from recovery where expiry<=?", now);
+await sql("delete from sessions where expires<=?", now);
+await sql("delete from checks where at<?", now - 90 * 86400000);
+await sql("delete from diagnostics where at<?", now - 90 * 86400000);
 db.close();

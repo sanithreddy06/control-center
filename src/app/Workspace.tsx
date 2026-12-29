@@ -41,6 +41,10 @@ async function request(
     headers: data ? { "Content-Type": "application/json" } : {},
     body: data ? JSON.stringify(data) : undefined,
   });
+  if (path === "/import" && response.status === 400) {
+    const message = await response.json().catch(() => null);
+    throw Error(message?.error || "Invalid statement");
+  }
   if (!response.ok)
     throw Error(
       response.status === 409
@@ -51,13 +55,19 @@ async function request(
     );
   return response.json();
 }
-export default function Workspace() {
+export default function Workspace({
+  embedded = false,
+}: {
+  embedded?: boolean;
+}) {
   const { theme, setTheme } = useTheme();
   const [items, set] = useState<Item[] | null>(null),
     [kind, select] = useState("Today"),
     [query, search] = useState(""),
     [error, warn] = useState(""),
     [edit, open] = useState<Partial<Item> | null>(null);
+  const [vaultProject, linkProject] = useState(""),
+    [vaultSearch, searchVault] = useState("");
   const [palette, toggle] = useState(false);
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
@@ -123,6 +133,20 @@ export default function Workspace() {
       .toISOString()
       .slice(0, 10),
   );
+  type Entry = {
+    date: string;
+    description: string;
+    amount: string;
+    reference?: string;
+    type?: string;
+    balance?: string;
+  };
+  const [review, setReview] = useState<{
+    account: string;
+    csv: string;
+    preview: Entry[];
+    duplicates: Entry[];
+  } | null>(null);
   const [bank, pickBank] = useState("");
   const visible = (items || []).filter((x) =>
     query
@@ -152,7 +176,16 @@ export default function Workspace() {
           {error}
         </button>
       )}
-      {!items ? (
+      {!items && embedded ? (
+        <section>
+          <h1>Centra</h1>
+          <p>Connecting to your workspace…</p>
+          <button onClick={() => run(refresh)}>Retry</button>
+          <button onClick={() => request("/logout", {})}>
+            Back to quick actions
+          </button>
+        </section>
+      ) : !items ? (
         <section className="welcome">
           <Orbit size={56} />
           <h1>Centra</h1>
@@ -261,6 +294,17 @@ export default function Workspace() {
                     )}
                   </div>
                 ))}
+              <button
+                onClick={() => {
+                  searchVault(query);
+                  linkProject("");
+                  select("Vault");
+                  toggle(false);
+                  search("");
+                }}
+              >
+                Search private documents
+              </button>
               {visible.slice(0, 5).map((x) => (
                 <button
                   key={x.id}
@@ -320,7 +364,8 @@ export default function Workspace() {
                 })
               }
             >
-              <LogOut size={16} /> Sign out
+              <LogOut size={16} />{" "}
+              {embedded ? "Back to quick actions" : "Sign out"}
             </button>
           </aside>
           <section>
@@ -359,10 +404,21 @@ export default function Workspace() {
                 items={items}
                 today={today}
                 open={open}
+                attachments={(id) => {
+                  linkProject(id);
+                  searchVault("");
+                  select("Vault");
+                }}
                 save={(i) => run(() => save(i))}
               />
             )}
-            {kind === "Vault" && !query && <Vault />}
+            {kind === "Vault" && !query && (
+              <Vault
+                items={items}
+                project={vaultProject}
+                initial={vaultSearch}
+              />
+            )}
             {kind === "Sites" && !query && <Traffic sites={visible} />}
             {kind === "Sites" &&
               checks.map((c) => (
@@ -452,7 +508,7 @@ export default function Workspace() {
                   Import CSV, XLSX or PDF
                   <input
                     type="file"
-                    accept=".csv,.xlsx,.pdf"
+                    accept=".csv,.tsv,.xlsx,.pdf"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       e.target.value = "";
@@ -462,32 +518,14 @@ export default function Workspace() {
                           if (!account) return;
                           const ext = file.name.split(".").pop()?.toLowerCase();
                           const csv =
-                            ext === "csv"
+                            ext === "csv" || ext === "tsv"
                               ? await file.text()
                               : (await upload("/extract/" + ext, file)).csv;
                           const preview = await request("/import", {
                             account,
                             csv,
                           });
-                          if (
-                            confirm(
-                              "Import " +
-                                preview.count +
-                                " transactions? Skipping " +
-                                preview.duplicates.length +
-                                " possible duplicates.\n" +
-                                JSON.stringify(preview.duplicates) +
-                                "\nReview imported rows\n" +
-                                JSON.stringify(preview.preview),
-                            )
-                          ) {
-                            await request("/import", {
-                              account,
-                              csv,
-                              commit: true,
-                            });
-                            await refresh();
-                          }
+                          setReview({ ...preview, account, csv });
                         });
                     }}
                   />
@@ -538,6 +576,56 @@ export default function Workspace() {
             ))}
           </section>
         </>
+      )}
+      {review && (
+        <dialog open aria-label="Review statement">
+          <h2>Review {review.account}</h2>
+          <p>
+            {review.preview.length} new transactions ·{" "}
+            {review.duplicates.length} possible duplicates skipped
+          </p>
+          <button onClick={() => setReview(null)}>Cancel</button>
+          <button
+            className="primary"
+            disabled={!review.preview.length}
+            onClick={() => {
+              setReview(null);
+              run(async () => {
+                await request("/import", {
+                  account: review.account,
+                  csv: review.csv,
+                  commit: true,
+                });
+                await refresh();
+              });
+            }}
+          >
+            Import {review.preview.length}
+          </button>
+          {[review.preview, review.duplicates].map((rows, i) => (
+            <section key={i}>
+              {!!rows.length && <h3>{i ? "Skipped" : "New transactions"}</h3>}
+              {rows.map((row, j) => (
+                <article key={j}>
+                  <div>
+                    {row.date} · {row.description}
+                    <br />
+                    <small>
+                      {[
+                        row.reference,
+                        row.type,
+                        row.balance && "Balance ₹" + row.balance,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                  </div>
+                  <strong>₹{row.amount}</strong>
+                </article>
+              ))}
+            </section>
+          ))}
+        </dialog>
       )}
       {edit && (
         <dialog open>
@@ -601,7 +689,28 @@ export default function Workspace() {
     </main>
   );
 }
-function Vault() {
+function Vault({
+  items,
+  project,
+  initial,
+}: {
+  items: Item[];
+  project: string;
+  initial: string;
+}) {
+  const [projectFilter, setProject] = useState(project),
+    [series, setSeries] = useState("");
+  const options = items
+    .filter((i) => i.kind === "Projects")
+    .map((p) => (
+      <option key={p.id} value={p.id}>
+        {p.title}
+      </option>
+    ));
+  const dest = (file: File) =>
+    "/vault?" +
+    new URLSearchParams({ name: file.name, project: projectFilter });
+
   const [docs, show] = useState<
     | {
         id: string;
@@ -612,10 +721,14 @@ function Vault() {
         category?: string;
         expiry?: string;
         starred?: number;
+        project?: string;
+        series?: string;
+        version?: number;
+        created?: number;
       }[]
     | null
   >(null);
-  const [filter, find] = useState(""),
+  const [filter, find] = useState(initial),
     [order, sort] = useState("name"),
     [preview, view] = useState("");
   useEffect(
@@ -654,11 +767,7 @@ function Vault() {
         if (docs) {
           const files = Array.from(e.dataTransfer.files);
           run(async () => {
-            for (const file of files)
-              await upload(
-                "/vault?name=" + encodeURIComponent(file.name),
-                file,
-              );
+            for (const file of files) await upload(dest(file), file);
             show(await request("/vault"));
           });
         }
@@ -706,15 +815,23 @@ function Vault() {
                 const f = e.target.files?.[0];
                 if (f)
                   run(async () => {
-                    await upload(
-                      "/vault?name=" + encodeURIComponent(f.name),
-                      f,
-                    );
+                    await upload(dest(f), f);
                     show(await request("/vault"));
                   });
               }}
             />
           </label>
+          <select
+            aria-label="Project documents"
+            value={projectFilter}
+            onChange={(e) => setProject(e.target.value)}
+          >
+            <option value="">All projects</option>
+            {options}
+          </select>
+          {series && (
+            <button onClick={() => setSeries("")}>Exit version history</button>
+          )}
           <input
             type="search"
             placeholder="Search documents, folders or tags"
@@ -737,6 +854,17 @@ function Vault() {
             </>
           )}
           {docs
+            .filter(
+              (d) =>
+                (!projectFilter || d.project === projectFilter) &&
+                (series
+                  ? (d.series || d.id) === series
+                  : !docs.some(
+                      (o) =>
+                        o.series === (d.series || d.id) &&
+                        (o.version || 1) > (d.version || 1),
+                    )),
+            )
             .filter((d) =>
               [d.name, d.tags, d.folder, d.category]
                 .join(" ")
@@ -771,13 +899,37 @@ function Vault() {
                   }
                 >
                   {doc.starred ? "★ " : ""}
-                  {doc.name} · {doc.bytes} bytes
+                  {doc.name} · {doc.bytes} bytes · v{doc.version || 1}
                   <small>
                     {doc.folder} {doc.tags} {doc.expiry}
                   </small>
                 </button>
                 <details>
                   <summary>Organize</summary>
+                  <button onClick={() => setSeries(doc.series || doc.id)}>
+                    Version history
+                  </button>
+                  <label>
+                    Upload revision
+                    <input
+                      type="file"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file)
+                          run(async () => {
+                            await upload(
+                              "/vault?" +
+                                new URLSearchParams({
+                                  name: file.name,
+                                  previous: doc.id,
+                                }),
+                              file,
+                            );
+                            show(await request("/vault"));
+                          });
+                      }}
+                    />
+                  </label>
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -793,6 +945,14 @@ function Vault() {
                       });
                     }}
                   >
+                    <select
+                      name="project"
+                      aria-label="Linked project"
+                      defaultValue={doc.project || ""}
+                    >
+                      <option value="">No project</option>
+                      {options}
+                    </select>
                     <input
                       name="folder"
                       placeholder="Folder/subfolder"
@@ -1013,6 +1173,7 @@ function Fields({ x, items }: { x: Partial<Item>; items: Item[] }) {
   );
 }
 function Planner({
+  attachments,
   items,
   kind,
   today,
@@ -1023,6 +1184,7 @@ function Planner({
   kind: string;
   today: string;
   open: (i: Partial<Item>) => void;
+  attachments: (id: string) => void;
   save: (i: Item) => void;
 }) {
   const [focus, choose] = useState(today),
@@ -1138,6 +1300,21 @@ function Planner({
                 <button onClick={() => open({ kind: "Tasks", project: p.id })}>
                   Add task
                 </button>
+                <div className="week">
+                  <button
+                    onClick={() => open({ kind: "Notes", project: p.id })}
+                  >
+                    Add note
+                  </button>
+                  <button
+                    onClick={() => open({ kind: "Calendar", project: p.id })}
+                  >
+                    Add event
+                  </button>
+                  <button onClick={() => attachments(p.id)}>
+                    Project files
+                  </button>
+                </div>
                 <div className="board">
                   {["Planned", "Active", "Blocked", "Done"].map((stage) => (
                     <div key={stage}>
@@ -1254,6 +1431,8 @@ function Preferences({ items }: { items: Item[] }) {
             email: ["on", "off"],
             push: ["on", "off"],
             weekly: ["off", "on"],
+            lead: ["0", "1", "3", "7", "14", "30"],
+            overdue: ["once", "daily"],
           }).map(([k, list]) => (
             <label key={k}>
               {k}
@@ -1281,6 +1460,7 @@ function Preferences({ items }: { items: Item[] }) {
           )}
         </article>
       ))}
+      <Automation />
       <strong>Connections</strong>
       {data.configured.cloudflare && (
         <button
@@ -1514,7 +1694,10 @@ function Traffic({ sites }: { sites: Item[] }) {
             readOnly
             value={
               '<script defer src="' +
-              location.origin +
+              (location.origin === "null" ||
+              location.hostname === "centra.invalid"
+                ? "https://app.centraa.cv"
+                : location.origin) +
               '/centra.js" data-api="' +
               api +
               '" data-site="' +
@@ -1781,6 +1964,69 @@ function Reports({
             </p>
           );
         })}
+    </details>
+  );
+}
+function Automation() {
+  type Log = {
+    runs: { name: string; started: number; finished: number; status: string }[];
+    attempts: {
+      id: string;
+      title: string;
+      via: string;
+      status: string;
+      attempts: number;
+    }[];
+  };
+  const [data, set] = useState<Log | null>(null),
+    [status, message] = useState("");
+  useEffect(() => {
+    request("/automation")
+      .then(set)
+      .catch(() => message("Unable to load job history"));
+  }, []);
+  return (
+    <details>
+      <summary>Scheduled jobs and deliveries</summary>
+      <p>{status}</p>
+      <button
+        onClick={() =>
+          request("/automation")
+            .then(set)
+            .catch(() => message("Unable to refresh"))
+        }
+      >
+        Refresh history
+      </button>
+      {!data?.runs.length && <p>Waiting for the first scheduler run.</p>}
+      {data?.runs.map((r) => (
+        <p key={r.name + r.started}>
+          {r.name} · {new Date(r.started).toLocaleString()} · {r.status}{" "}
+          {r.finished ? ((r.finished - r.started) / 1000).toFixed(1) + "s" : ""}
+        </p>
+      ))}
+      {data?.attempts.map((a, i) => (
+        <article key={i}>
+          {a.title} · {a.via} · {a.status} · {a.attempts} attempts{" "}
+          {["failed", "permanent"].includes(a.status) && (
+            <button
+              onClick={async () => {
+                try {
+                  const { queued } = await request("/automation/retry", {
+                    id: a.id,
+                  });
+                  message(queued + " deliveries queued");
+                  set(await request("/automation"));
+                } catch {
+                  message("Unable to retry");
+                }
+              }}
+            >
+              Retry failed channels
+            </button>
+          )}
+        </article>
+      ))}
     </details>
   );
 }

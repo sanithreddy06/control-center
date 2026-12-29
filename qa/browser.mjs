@@ -79,6 +79,29 @@ try {
     .getByText("Local QA", { exact: true })
     .first()
     .waitFor({ state: "attached" });
+  const importFile = async () => {
+    p.once("dialog", (dialog) => dialog.accept("Sample"));
+    await p
+      .locator("input[type=file]")
+      .first()
+      .setInputFiles({
+        name: "bank.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(
+          "Date,Narration,Withdrawal Amt.,Deposit Amt.\n02/01/2026,Statement QA,85.50,",
+        ),
+      });
+    await p
+      .getByRole("dialog")
+      .getByText(/Statement QA/)
+      .waitFor();
+  };
+  await importFile();
+  await p.getByRole("button", { name: "Import 1", exact: true }).click();
+  await p.getByText("Statement QA", { exact: true }).first().waitFor();
+  await importFile();
+  await p.getByText(/1 possible duplicates skipped/).waitFor();
+  await p.getByRole("button", { name: "Cancel" }).click();
   await tab("Settings");
   await p.fill("[name=name]", "Testing");
   await p.getByText("Save preferences").click();
