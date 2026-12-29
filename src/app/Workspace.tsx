@@ -114,7 +114,9 @@ export default function Workspace({
   useEffect(() => {
     request("/settings")
       .then(({ settings }) => {
-        if (settings.home && kinds.includes(settings.home))
+        if (embedded && location.hash === "#notifications")
+          select("Notifications");
+        else if (settings.home && kinds.includes(settings.home))
           select(settings.home);
         if (settings.theme) setTheme(settings.theme);
       })
@@ -128,15 +130,23 @@ export default function Workspace({
     request("/stats")
       .then(report)
       .catch(() => {});
-  }, [setTheme]);
+  }, [setTheme, embedded]);
   useEffect(() => {
     if (!embedded) return;
     const reload = () =>
       request("/items")
         .then(set)
         .catch((e) => warn(e.message));
+    const inbox = () => {
+      search("");
+      select("Notifications");
+    };
+    window.addEventListener("centra-inbox", inbox);
     window.addEventListener("centra-refresh", reload);
-    return () => window.removeEventListener("centra-refresh", reload);
+    return () => {
+      window.removeEventListener("centra-inbox", inbox);
+      window.removeEventListener("centra-refresh", reload);
+    };
   }, [embedded]);
   const [today] = useState(() =>
     new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
@@ -160,15 +170,36 @@ export default function Workspace({
     duplicates: Entry[];
   } | null>(null);
   const [bank, pickBank] = useState("");
+  const [folder, chooseFolder] = useState(""),
+    [favorites, favoriteOnly] = useState(false);
+  const library = ["Notes", "Knowledge", "Bookmarks"].includes(kind);
   const visible = (items || []).filter((x) =>
     query
-      ? [x.title, x.detail, x.kind, x.category, x.tags, x.folder, x.url]
+      ? [
+          x.title,
+          x.detail,
+          x.kind,
+          x.category,
+          x.tags,
+          x.folder,
+          x.url,
+          x.account,
+          x.reference,
+          x.merchant,
+          x.registrar,
+          x.dns,
+          x.hosting,
+          x.due,
+        ]
           .join(" ")
           .toLowerCase()
           .includes(query.toLowerCase())
       : kind === "Today"
         ? !x.done && (x.kind === "Tasks" || x.due === today)
         : x.kind === kind &&
+          (!library ||
+            ((!folder || folder === x.folder) &&
+              (!favorites || x.favorite === "yes"))) &&
           (kind !== "Finance" || !bank || account(x) === bank),
   );
   const money = (value: number) =>
@@ -339,6 +370,8 @@ export default function Workspace({
                 key={k}
                 aria-pressed={kind === k}
                 onClick={() => {
+                  chooseFolder("");
+                  favoriteOnly(false);
                   select(k);
                   search("");
                 }}
@@ -407,6 +440,34 @@ export default function Workspace({
                 checks={checks}
                 money={money}
               />
+            )}
+            {library && !query && (
+              <div className="fields">
+                <select
+                  aria-label="Filter by folder"
+                  value={folder}
+                  onChange={(e) => chooseFolder(e.target.value)}
+                >
+                  <option value="">All folders</option>
+                  {[
+                    ...new Set(
+                      items
+                        .filter((x) => x.kind === kind && x.folder)
+                        .map((x) => String(x.folder)),
+                    ),
+                  ]
+                    .sort()
+                    .map((f) => (
+                      <option key={f}>{f}</option>
+                    ))}
+                </select>
+                <button
+                  aria-pressed={favorites}
+                  onClick={() => favoriteOnly(!favorites)}
+                >
+                  {favorites ? "Show all" : "Favourites only"}
+                </button>
+              </div>
             )}
             {kind === "Settings" && !query && <Preferences items={items} />}
             {kind === "Notifications" && !query && <Inbox />}
@@ -591,6 +652,16 @@ export default function Workspace({
                   <b>{x.title}</b>
                   <span>{x.detail}</span>
                 </button>
+                {typeof x.url === "string" && /^https?:\/\//i.test(x.url) && (
+                  <a
+                    href={x.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={"Open " + x.title}
+                  >
+                    Visit ↗
+                  </a>
+                )}
                 {!!x.amount && money(x.amount)}
                 <button
                   aria-label="Delete"
@@ -713,12 +784,16 @@ export default function Workspace({
                 edit.kind === "Sites" ? "https://example.com" : "Title"
               }
             />
-            <textarea
-              rows={6}
-              name="detail"
-              placeholder="Details"
-              defaultValue={edit.detail}
-            />
+            {["Notes", "Knowledge"].includes(edit.kind || "") ? (
+              <NoteBody key={edit.id} initial={edit.detail || ""} />
+            ) : (
+              <textarea
+                rows={6}
+                name="detail"
+                placeholder="Details"
+                defaultValue={edit.detail}
+              />
+            )}
             <Fields x={edit} items={items || []} />
             <input name="due" type="date" defaultValue={edit.due} />
             {[
@@ -1157,6 +1232,41 @@ function FinanceSummary({
     </section>
   );
 }
+function NoteBody({ initial }: { initial: string }) {
+  const [value, set] = useState(initial);
+  const [preview, show] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => show(!preview)}>
+        {preview ? "Edit text" : "Preview formatting"}
+      </button>
+      <textarea
+        hidden={preview}
+        value={value}
+        onChange={(e) => set(e.target.value)}
+        name="detail"
+        placeholder="Use # for a heading, - for a list and **bold** for emphasis"
+        rows={8}
+        maxLength={50000}
+      />
+      {preview && (
+        <div className="note-preview">
+          {value.split("\n").map((line, i) => {
+            if (line.startsWith("# ")) return <h3 key={i}>{line.slice(2)}</h3>;
+            return (
+              <p key={i}>
+                {line
+                  .replace(/^- /, "• ")
+                  .split(/(\*\*[^*]+\*\*)/)
+                  .map((s, j) => (j % 2 ? <b key={j}>{s.slice(2, -2)}</b> : s))}
+              </p>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+}
 function Fields({ x, items }: { x: Partial<Item>; items: Item[] }) {
   const select = (key: string, options: string[]) => (
     <label key={key}>
@@ -1306,6 +1416,11 @@ function Planner({
   const offset = (date: string, n: number) =>
     new Date(Date.parse(date) + 86400000 * n).toISOString().slice(0, 10);
   const week = Array.from({ length: 7 }, (_, i) => offset(today, i - 6));
+  const first = focus.slice(0, 7) + "-01";
+  const calendarStart =
+    span === "month"
+      ? offset(first, -((new Date(first).getUTCDay() + 6) % 7))
+      : focus;
   if (kind === "Habits")
     return (
       <>
@@ -1361,9 +1476,43 @@ function Planner({
             </button>
           ))}
         </div>
+        {span !== "day" && (
+          <div className="dates">
+            {Array.from({ length: span === "month" ? 42 : 7 }, (_, i) => {
+              const day = offset(calendarStart, i);
+              const total = items.filter(
+                (x) => x.due === day && x.kind !== "Finance",
+              ).length;
+              return (
+                <button
+                  key={day}
+                  aria-label={day + " · " + total + " entries"}
+                  aria-pressed={focus === day}
+                  onClick={() => {
+                    choose(day);
+                    range("day");
+                  }}
+                >
+                  <small>
+                    {new Date(day).toLocaleDateString("en", {
+                      weekday: "short",
+                      timeZone: "UTC",
+                    })}
+                  </small>
+                  {day.slice(-2)}
+                  {total > 0 && <b>{total}</b>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <button onClick={() => open({ kind: "Calendar", due: focus })}>
+          Add event on {focus}
+        </button>
         {items
           .filter(
             (x) =>
+              x.kind !== "Finance" &&
               x.due &&
               (span === "day"
                 ? x.due === focus
@@ -1469,6 +1618,7 @@ function Planner({
 }
 type SettingsData = {
   settings: Record<string, string>;
+  security: { event: string; at: number }[];
   email: string;
   configured: Record<string, boolean>;
   sessions: {
@@ -1503,9 +1653,13 @@ function Preferences({ items }: { items: Item[] }) {
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          const values = Object.fromEntries(new FormData(e.currentTarget));
+          const form = new FormData(e.currentTarget);
+          const values = {
+            ...Object.fromEntries(form),
+            dashboard: form.getAll("dashboard").join(","),
+          };
           await post("/settings", values);
-          setTheme(String(values.theme));
+          setTheme(String(form.get("theme")));
         }}
       >
         <div className="fields">
@@ -1543,9 +1697,162 @@ function Preferences({ items }: { items: Item[] }) {
             </label>
           ))}
         </div>
+        <details>
+          <summary>Hide dashboard sections</summary>
+          <div className="fields">
+            {[
+              "Projects",
+              "Notifications",
+              "Finance",
+              "Sites",
+              "Vault",
+              "Activity",
+              "Upcoming",
+              "Notes",
+            ].map((k) => (
+              <label key={k}>
+                <input
+                  type="checkbox"
+                  name="dashboard"
+                  value={k}
+                  defaultChecked={data.settings.dashboard
+                    ?.split(",")
+                    .includes(k)}
+                />
+                {k}
+              </label>
+            ))}
+          </div>
+        </details>
         <button className="primary">Save preferences</button>
       </form>
       <p role="status">{status}</p>
+      <details>
+        <summary>Security and password</summary>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const f = e.currentTarget;
+            const values = Object.fromEntries(new FormData(f));
+            f.reset();
+            try {
+              await request("/settings/password", values);
+              say("Password changed. Other devices signed out.");
+              set(await request("/settings"));
+            } catch {
+              say(
+                "Check the current password and choose a different password with at least 16 characters.",
+              );
+            }
+          }}
+        >
+          <input
+            type="password"
+            autoComplete="current-password"
+            name="current"
+            required
+            placeholder="Current password"
+          />
+          <input
+            type="password"
+            autoComplete="new-password"
+            name="password"
+            required
+            minLength={16}
+            maxLength={512}
+            placeholder="New password · 16 characters or more"
+          />
+          <button>Change password and sign out other devices</button>
+        </form>
+        {data.security?.map((x, i) => (
+          <p key={i}>
+            {new Date(x.at).toLocaleString()} · {x.event}
+          </p>
+        ))}
+      </details>
+      <details>
+        <summary>Backup and recovery</summary>
+        <p>
+          Back up synced records and habit history. Vault files, settings,
+          sessions and analytics are excluded. Keep the passphrase separately.
+          Restoring adds missing records only.
+        </p>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const fields = new FormData(form);
+            const secret = String(fields.get("secret"));
+            const file = fields.get("archive") as File;
+            form.reset();
+            try {
+              if (file.name) {
+                if (file.size > 1000000) throw Error();
+                const archive = await file.text();
+                const preview = await request("/settings/backup", {
+                  secret,
+                  archive,
+                });
+                if (!preview.missing) {
+                  say("No missing records.");
+                  return;
+                }
+                if (
+                  !confirm(
+                    "Restore " +
+                      preview.missing +
+                      " missing records? " +
+                      preview.skipped +
+                      " existing records will be skipped.",
+                  )
+                )
+                  return;
+                const result = await request("/settings/backup", {
+                  secret,
+                  archive,
+                  commit: true,
+                });
+                say(
+                  result.missing +
+                    " restored. Reload the workspace to see them.",
+                );
+              } else {
+                const result = await request("/settings/backup", { secret });
+                const a = document.createElement("a");
+                a.download =
+                  "centra-" + new Date().toISOString().slice(0, 10) + ".centra";
+                a.href = URL.createObjectURL(
+                  new Blob([result.archive], {
+                    type: "application/octet-stream",
+                  }),
+                );
+                a.click();
+                URL.revokeObjectURL(a.href);
+                say("Encrypted backup prepared.");
+              }
+            } catch {
+              say(
+                "Backup failed. Check the passphrase, account and file size. Portable backups support up to 740 KB of records.",
+              );
+            }
+          }}
+        >
+          <input
+            type="password"
+            name="secret"
+            required
+            minLength={16}
+            maxLength={512}
+            autoComplete="off"
+            placeholder="Backup passphrase · at least 16 characters"
+          />
+          <label>
+            Optional backup to restore
+            <input type="file" name="archive" accept=".centra" />
+          </label>
+          <button>Create backup or preview selected file</button>
+        </form>
+      </details>
       <strong>Sessions</strong>
       {data.sessions.map((s) => (
         <article key={s.id}>
@@ -1624,6 +1931,8 @@ function Preferences({ items }: { items: Item[] }) {
   );
 }
 function Inbox() {
+  const [filter, choose] = useState(""),
+    [only, unread] = useState(false);
   const [list, set] = useState<
     {
       id: string;
@@ -1642,28 +1951,59 @@ function Inbox() {
   }, []);
   return (
     <>
-      {!list.length && <p>{message || "No alerts"}</p>}
-      {list.map((x) => (
-        <article key={x.id}>
-          <button
-            className="row"
-            onClick={async () => {
-              try {
-                await request("/notifications", { id: x.id, seen: !x.seen });
-                set(await request("/notifications"));
-              } catch {
-                say("Unable to update");
-              }
-            }}
-          >
-            <small>
-              {x.kind} · {new Date(x.at).toLocaleString()} ·{" "}
-              {x.delivery || "Inbox"}
-            </small>
-            {x.seen ? x.title : <b>● {x.title}</b>}
-          </button>
-        </article>
-      ))}
+      <div className="fields">
+        <select
+          aria-label="Notification module"
+          value={filter}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value="">All modules</option>
+          {[...new Set(list.map((n) => n.kind))].map((k) => (
+            <option key={k}>{k}</option>
+          ))}
+        </select>
+        <button aria-pressed={only} onClick={() => unread(!only)}>
+          {only ? "Show all" : "Unread only"}
+        </button>
+      </div>
+      {list.some((n) => !n.seen) && (
+        <button
+          onClick={async () => {
+            try {
+              await request("/notifications/read", { through: list[0].at });
+              set(await request("/notifications"));
+            } catch {
+              say("Unable to update");
+            }
+          }}
+        >
+          Mark all read
+        </button>
+      )}
+      <p role="status">{message || (!list.length ? "No alerts" : "")}</p>
+      {list
+        .filter((x) => (!only || !x.seen) && (!filter || filter === x.kind))
+        .map((x) => (
+          <article key={x.id}>
+            <button
+              className="row"
+              onClick={async () => {
+                try {
+                  await request("/notifications", { id: x.id, seen: !x.seen });
+                  set(await request("/notifications"));
+                } catch {
+                  say("Unable to update");
+                }
+              }}
+            >
+              <small>
+                {x.kind} · {new Date(x.at).toLocaleString()} ·{" "}
+                {x.delivery || "Inbox"}
+              </small>
+              {x.seen ? x.title : <b>● {x.title}</b>}
+            </button>
+          </article>
+        ))}
     </>
   );
 }
@@ -1735,7 +2075,31 @@ type Metric = {
   views: number;
   total: number;
 };
+type Overview = {
+  sites: {
+    id: string;
+    title: string;
+    views: number;
+    recent: number;
+    previous: number;
+  }[];
+  health: {
+    site: string;
+    samples: number;
+    good: number;
+    success: number | null;
+    failure: number | null;
+  }[];
+  expiry: string[];
+  activity: { at: number; kind: string; title: string; action: string }[];
+};
 function Traffic({ sites }: { sites: Item[] }) {
+  const [insights, setInsights] = useState<Overview | null>(null);
+  useEffect(() => {
+    request("/traffic/overview")
+      .then(setInsights)
+      .catch(() => {});
+  }, [sites.length]);
   const [site, pick] = useState(""),
     [from, start] = useState(""),
     [until, end] = useState(""),
@@ -1745,7 +2109,7 @@ function Traffic({ sites }: { sites: Item[] }) {
     [message, say] = useState("");
   useEffect(() => {
     let active = true;
-    const params = new URLSearchParams({ site });
+    const params = new URLSearchParams({ site, group });
     if (from) params.set("from", String(Date.parse(from)));
     if (until) params.set("until", String(Date.parse(until) + 86400000));
     request("/traffic?" + params)
@@ -1760,10 +2124,38 @@ function Traffic({ sites }: { sites: Item[] }) {
     return () => {
       active = false;
     };
-  }, [site, from, until]);
+  }, [site, from, until, group]);
   return (
     <>
       <p>{message}</p>
+      {insights && (
+        <>
+          <strong>Page views · last 7 days vs previous 7</strong>
+          {insights.sites.map((x) => (
+            <article key={x.id}>
+              <button onClick={() => pick(x.id)}>{x.title}</button>
+              <b>
+                {x.recent} · {x.recent - x.previous >= 0 ? "+" : ""}
+                {x.recent - x.previous}
+              </b>
+            </article>
+          ))}
+          {insights.health.map((h) => (
+            <details key={h.site}>
+              <summary>
+                {h.site} · {((100 * h.good) / h.samples).toFixed(2)}% uptime ·
+                30 days
+              </summary>
+              <p>
+                {h.samples} checks · Last success{" "}
+                {h.success ? new Date(h.success).toLocaleString() : "None"} ·
+                Last failure{" "}
+                {h.failure ? new Date(h.failure).toLocaleString() : "None"}
+              </p>
+            </details>
+          ))}
+        </>
+      )}
       {sites.map((s) => (
         <details key={s.id}>
           <summary>
@@ -1793,10 +2185,7 @@ function Traffic({ sites }: { sites: Item[] }) {
             readOnly
             value={
               '<script defer src="' +
-              (location.origin === "null" ||
-              location.hostname === "centra.invalid"
-                ? "https://app.centraa.cv"
-                : location.origin) +
+              api +
               '/centra.js" data-api="' +
               api +
               '" data-site="' +
@@ -1824,9 +2213,24 @@ function Traffic({ sites }: { sites: Item[] }) {
           value={group}
           onChange={(e) => by(e.target.value)}
         >
-          {Object.keys(data).map((k) => (
+          {[
+            "i.title",
+            "'All'",
+            "path",
+            "landing",
+            "ref",
+            "event",
+            "device",
+            "browser",
+            "os",
+            "country",
+            "campaign",
+            "day",
+            "week",
+            "month",
+          ].map((k) => (
             <option value={k} key={k}>
-              {k === "i.title" ? "Website" : k}
+              {k === "i.title" ? "Website" : k === "'All'" ? "All traffic" : k}
             </option>
           ))}
         </select>
@@ -1865,15 +2269,23 @@ function Dashboard({
   money: (v: number) => string;
   checks: { site: string; status: number }[];
 }) {
+  const [summary, overview] = useState<Overview | null>(null);
+  const [hidden, hide] = useState<string[]>([]);
   const [alerts, count] = useState(0),
     [name, setName] = useState(""),
     [views, track] = useState(0);
   useEffect(() => {
     request("/settings")
-      .then((d) => setName(d.settings.name || ""))
+      .then((d) => {
+        setName(d.settings.name || "");
+        hide((d.settings.dashboard || "").split(","));
+      })
       .catch(() => {});
-    request("/traffic")
-      .then((d) => track(d["'All'"]?.[0]?.views || 0))
+    request("/traffic/overview")
+      .then((d: Overview) => {
+        overview(d);
+        track(d.sites.reduce((sum, x) => sum + x.views, 0));
+      })
       .catch(() => {});
     request("/notifications")
       .then((d) => count(d.filter((n: { seen: number }) => !n.seen).length))
@@ -1931,27 +2343,46 @@ function Dashboard({
           ],
           ["Notifications", alerts + " unread"],
           ["Finance", money(net) + " net"],
-          ["Sites", views + " views"],
-        ].map(([k, v]) => (
-          <button key={k} onClick={() => select(k)}>
-            <small>{k}</small>
-            <b>{v}</b>
-          </button>
-        ))}
+          ["Sites", summary ? views + " views · 30 days" : "Unavailable"],
+        ]
+          .filter(([k]) => !hidden.includes(k))
+          .map(([k, v]) => (
+            <button key={k} onClick={() => select(k)}>
+              <small>{k}</small>
+              <b>{v}</b>
+            </button>
+          ))}
       </div>
-      {month.length > 0 && (
+      {!hidden.includes("Finance") && month.length > 0 && (
         <p>
           This month · {money(received)} received · {money(received - net)}{" "}
           spent
         </p>
       )}
-      {latest.length > 0 && (
+      {!hidden.includes("Sites") && latest.length > 0 && (
         <p>
           {latest.filter((s) => s >= 200 && s < 400).length} of {latest.length}{" "}
           checked websites available
         </p>
       )}
-      {upcoming.length > 0 && (
+      {!hidden.includes("Vault") && !!summary?.expiry.length && (
+        <button onClick={() => select("Vault")}>
+          Document expiry · {summary.expiry.join(", ")}
+        </button>
+      )}
+      {!hidden.includes("Activity") && !!summary?.activity.length && (
+        <details>
+          <summary>Recent activity</summary>
+          {summary.activity
+            .filter((x) => !hidden.includes(x.kind))
+            .map((x, i) => (
+              <button key={i} onClick={() => select(x.kind)}>
+                {new Date(x.at).toLocaleDateString()} · {x.title} · {x.action}
+              </button>
+            ))}
+        </details>
+      )}
+      {!hidden.includes("Upcoming") && upcoming.length > 0 && (
         <details open>
           <summary>Coming up</summary>
           {upcoming.slice(0, 6).map((x) => (
@@ -1961,7 +2392,7 @@ function Dashboard({
           ))}
         </details>
       )}
-      {items.some((x) => x.kind === "Notes") && (
+      {!hidden.includes("Notes") && items.some((x) => x.kind === "Notes") && (
         <details>
           <summary>Recent notes</summary>
           {items

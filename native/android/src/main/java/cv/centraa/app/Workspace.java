@@ -94,6 +94,13 @@ final class Workspace {
     );
   }
 
+  void inbox() {
+    if (open) web.evaluateJavascript(
+      "window.dispatchEvent(new Event('centra-inbox'))",
+      null
+    );
+  }
+
   void result(int code, Uri uri) {
     if (code == 21 && picker != null) {
       picker.onReceiveValue(uri == null ? null : new Uri[] { uri });
@@ -123,6 +130,30 @@ final class Workspace {
       JSONObject msg = new JSONObject(raw);
       if (msg.optBoolean("close")) {
         host.runOnUiThread(dialog::dismiss);
+        return;
+      }
+      if (msg.has("visit")) {
+        Uri link = Uri.parse(msg.getString("visit"));
+        if (
+          ("https".equals(link.getScheme()) ||
+            "http".equals(link.getScheme())) &&
+          link.getHost() != null &&
+          link.getUserInfo() == null
+        ) host.runOnUiThread(() -> {
+          try {
+            host.startActivity(
+              new Intent(Intent.ACTION_VIEW, link).addCategory(
+                Intent.CATEGORY_BROWSABLE
+              )
+            );
+          } catch (android.content.ActivityNotFoundException ex) {
+            Toast.makeText(
+              host,
+              "No browser available",
+              Toast.LENGTH_SHORT
+            ).show();
+          }
+        });
         return;
       }
       if (msg.has("save")) {

@@ -9,8 +9,12 @@ final class WorkspaceWindow: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
   static let shared = WorkspaceWindow()
   private var panel: NSWindow?
   private var model: Model?
-  func open(_ model: Model) {
+  func open(_ model: Model, inbox: Bool = false) {
     if let panel {
+      if inbox, let web = panel.contentView as? WKWebView {
+        web.evaluateJavaScript(
+          "window.dispatchEvent(new Event('centra-inbox'))", completionHandler: nil)
+      }
       panel.makeKeyAndOrderFront(nil)
       NSApp.activate(ignoringOtherApps: true)
       return
@@ -18,6 +22,12 @@ final class WorkspaceWindow: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
     guard let file = Bundle.main.url(forResource: "index", withExtension: "html") else { return }
     self.model = model
     let config = WKWebViewConfiguration()
+    if inbox {
+      config.userContentController.addUserScript(
+        WKUserScript(
+          source: "location.hash='notifications'", injectionTime: .atDocumentStart,
+          forMainFrameOnly: true))
+    }
     config.websiteDataStore = .nonPersistent()
     config.userContentController.add(self, name: "centra")
     let web = WKWebView(frame: .zero, configuration: config)
@@ -64,11 +74,11 @@ final class WorkspaceWindow: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
       }
       return false
     }
-    func testDashboard() async throws -> Bool {
+    func testDashboard(_ label: String = "Open tasks") async throws -> Bool {
       guard let web = panel?.contentView as? WKWebView else { return false }
       for _ in 0..<80 {
         if let result = try? await web.evaluateJavaScript(
-          "document.body.innerText.includes('Open tasks')") as? Bool, result
+          "document.body.innerText.includes('\(label)')") as? Bool, result
         {
           return true
         }
@@ -85,7 +95,9 @@ final class WorkspaceWindow: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
     let url = action.request.url
     let allowed =
       action.targetFrame?.isMainFrame == true
-      ? url == Bundle.main.url(forResource: "index", withExtension: "html") : url?.scheme == "blob"
+      ? url?.absoluteString.components(separatedBy: "#").first
+        == Bundle.main.url(forResource: "index", withExtension: "html")?.absoluteString
+      : url?.scheme == "blob"
     decisionHandler(allowed ? .allow : .cancel)
   }
   func userContentController(
@@ -96,6 +108,12 @@ final class WorkspaceWindow: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
       let raw = message.body as? String,
       let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
     else { return }
+    if let visit = obj["visit"] as? String, let url = URL(string: visit),
+      ["https", "http"].contains(url.scheme), url.host != nil, url.user == nil, url.password == nil
+    {
+      NSWorkspace.shared.open(url)
+      return
+    }
     if obj["close"] as? Bool == true {
       close()
       return

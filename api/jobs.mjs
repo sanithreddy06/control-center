@@ -153,4 +153,21 @@ await sql("delete from recovery where expiry<=?", now);
 await sql("delete from sessions where expires<=?", now);
 await sql("delete from checks where at<?", now - 90 * 86400000);
 await sql("delete from diagnostics where at<?", now - 90 * 86400000);
+const days = Number(process.env.RETENTION_DAYS || 90);
+if (!Number.isInteger(days) || days < 1 || days > 3650)
+  throw Error("Invalid RETENTION_DAYS");
+const cutoff = now - days * 86400000;
+for (const table of ["events", "visits"]) {
+  for (let i = 0; i < 20; i++) {
+    const removed = await sql(
+      "delete from " +
+        table +
+        " where rowid in(select rowid from " +
+        table +
+        " where at<? limit 1000)",
+      cutoff,
+    );
+    if (removed.rowsAffected < 1000) break;
+  }
+}
 db.close();

@@ -25,6 +25,15 @@ export async function notifications(app, db, sql) {
       ).rows,
     ),
   );
+  app.post("/notifications/read", async (req, res) => {
+    if (!Number.isSafeInteger(req.body.through)) return res.sendStatus(400);
+    await sql(
+      "update notifications set seen=1 where owner=? and at<=?",
+      req.session.owner,
+      req.body.through,
+    );
+    res.json({ ok: true });
+  });
   app.post("/notifications", async (req, res) => {
     await sql(
       "update notifications set seen=? where id=? and owner=?",
@@ -49,6 +58,9 @@ export async function notifications(app, db, sql) {
     );
     res.json({
       settings,
+      security: (
+        await sql("select event,at from audit order by at desc limit 10")
+      ).rows,
       sessions: sessions.map((s) => ({
         id: createHash("sha256").update(s.id).digest("hex"),
         expires: s.expires,
@@ -88,6 +100,7 @@ export async function notifications(app, db, sql) {
       "email",
       "push",
       "home",
+      "dashboard",
     ]) {
       const v = req.body[k];
       if (v !== undefined && typeof v === "string" && v.length <= 500)
@@ -125,6 +138,7 @@ export async function notifications(app, db, sql) {
     );
     if (!session) return res.sendStatus(404);
     await sql("delete from sessions where id=?", session.id);
+    await sql("insert into audit values('session revoked',?)", Date.now());
     res.json({ ok: true });
   });
   app.post(

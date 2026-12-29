@@ -51,5 +51,8 @@ with tempfile.TemporaryDirectory() as folder:
   shell('input','keyevent','KEYCODE_BACK');time.sleep(2)
   proc=server();time.sleep(1);tap(find('Sync'));time.sleep(1)
   find('0 pending');find('OfflineExample');print('queue sync passed')
+  shell("am","start","-W","-a","android.intent.action.VIEW","-d","centra://notifications","-n","cv.centraa.app.qa/cv.centraa.app.Centra")
+  find("Refresh Notifications")
+  print("Android notification link passed")
  finally:
   proc.terminate();proc.wait()

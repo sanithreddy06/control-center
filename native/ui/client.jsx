@@ -164,6 +164,18 @@ function Sync() {
     </div>
   );
 }
+document.addEventListener("click", (event) => {
+  const link = event.target.closest?.("a[target='_blank']");
+  if (!link) return;
+  event.preventDefault();
+  const url = new URL(link.href);
+  if (
+    ["https:", "http:"].includes(url.protocol) &&
+    !url.username &&
+    !url.password
+  )
+    native({ visit: url.href });
+});
 const urls = new Map();
 const create = URL.createObjectURL.bind(URL),
   release = URL.revokeObjectURL.bind(URL);

@@ -1,4 +1,5 @@
 *
 !*.mjs
+!centra.js
 !package*.json
 !Dockerfile

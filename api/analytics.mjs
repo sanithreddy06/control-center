@@ -2,7 +2,7 @@ import { resolveTxt } from "node:dns/promises";
 import { rateLimit } from "express-rate-limit";
 import express from "express";
 import { createHash } from "node:crypto";
-export async function tracker(app, sql) {
+export async function tracker(app, sql, db) {
   await sql(
     "create table if not exists verified(id text primary key,origin text,at integer)",
   );
@@ -10,6 +10,18 @@ export async function tracker(app, sql) {
     "create table if not exists events(site text,at integer,event text,visitor text,session text,path text,ref text,device text,browser text,os text,campaign text,country text,landing integer)",
   );
   await sql("create index if not exists traffic on events(site,at)");
+  await db.batch(
+    [
+      "create index if not exists event_age on events(at)",
+      "create table if not exists daily_events(site text,day integer,event text,total integer,primary key(site,day,event))",
+      "create table if not exists analytics_schema(version integer primary key)",
+      "insert or ignore into daily_events select site,at/86400000,event,count(*) from events where not exists(select 1 from analytics_schema where version=1) group by 1,2,3",
+      "insert or ignore into analytics_schema values(1)",
+      "create trigger if not exists count_event after insert on events begin insert into daily_events values(new.site,new.at/86400000,new.event,1) on conflict(site,day,event) do update set total=total+1; end",
+      "create trigger if not exists forget_event after delete on events begin update daily_events set total=total-1 where site=old.site and day=old.at/86400000 and event=old.event; delete from daily_events where site=old.site and day=old.at/86400000 and event=old.event and total<=0; end",
+    ],
+    "write",
+  );
   app.post(
     "/collect",
     rateLimit({ limit: 120, windowMs: 60000 }),
@@ -29,6 +41,7 @@ export async function tracker(app, sql) {
       if (
         !data ||
         typeof data.id !== "string" ||
+        data.id.length > 128 ||
         typeof data.event !== "string" ||
         !/^[-\w.]{1,60}$/.test(data.event) ||
         ![data.visitor, data.session].every(
@@ -129,6 +142,52 @@ export function reporting(app, sql) {
     );
     res.json({ ok: true });
   });
+  app.get("/traffic/overview", async (req, res) => {
+    const now = Date.now(),
+      today = Math.floor(now / 86400000),
+      owner = req.session.owner;
+    const sites = (
+      await sql(
+        `select i.id,i.title,
+      coalesce(sum(case when d.day>=? then total else 0 end),0) views,
+      coalesce(sum(case when d.day>=? then total else 0 end),0) recent,
+      coalesce(sum(case when d.day>=? and d.day<? then total else 0 end),0) previous
+      from items i left join daily_events d on d.site=i.id and d.day>=? and d.event='pageview'
+      where i.owner=? and i.kind='Sites' group by i.id order by recent desc`,
+        today - 29,
+        today - 6,
+        today - 13,
+        today - 6,
+        today - 29,
+        owner,
+      )
+    ).rows;
+    const health = (
+      await sql(
+        `select c.site,count(*) samples, sum(case when status between 200 and 399 then 1 else 0 end) good,
+      max(case when status between 200 and 399 then at end) success,
+      max(case when status not between 200 and 399 then at end) failure
+      from checks c where c.at>=? and c.site in(select title from items where owner=? and kind='Sites') group by c.site`,
+        now - 30 * 86400000,
+        owner,
+      )
+    ).rows;
+    const expiry = (
+      await sql(
+        `select distinct m.expiry from document_meta m join documents d on d.id=m.item where d.owner=? and m.expiry between ? and ? and not exists(select 1 from revisions r join revisions n on n.series=r.series and n.version>r.version where r.item=d.id) order by m.expiry limit 5`,
+        owner,
+        new Date(now).toISOString().slice(0, 10),
+        new Date(now + 30 * 86400000).toISOString().slice(0, 10),
+      )
+    ).rows.map((x) => x.expiry);
+    const activity = (
+      await sql(
+        "select c.at,c.action,i.kind,i.title from changes c join items i on i.id=c.item and i.owner=c.owner where c.owner=? order by c.at desc limit 5",
+        owner,
+      )
+    ).rows;
+    res.json({ sites, health, expiry, activity });
+  });
   app.get("/traffic", async (req, res) => {
     const from = Number(req.query.from || Date.now() - 30 * 86400000);
     const until = Number(req.query.until || Date.now());
@@ -173,16 +232,19 @@ export function reporting(app, sql) {
       "country",
       "campaign",
     ])
-      result[group] = await stats(group);
-    result.landing = await stats("path", " and landing=1");
+      if (!req.query.group || req.query.group === group)
+        result[group] = await stats(group);
+    if (!req.query.group || req.query.group === "landing")
+      result.landing = await stats("path", " and landing=1");
     for (const [label, fmt] of [
       ["day", "%Y-%m-%d"],
       ["week", "%Y-%W"],
       ["month", "%Y-%m"],
     ])
-      result[label] = await stats(
-        "strftime('" + fmt + "',e.at/1000,'unixepoch')",
-      );
+      if (!req.query.group || req.query.group === label)
+        result[label] = await stats(
+          "strftime('" + fmt + "',e.at/1000,'unixepoch')",
+        );
     res.json(result);
   });
 }

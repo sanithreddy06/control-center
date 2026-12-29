@@ -63,7 +63,31 @@ public class Centra extends Activity {
       );
       form.addView(e);
     }
-    android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+    android.app.AlertDialog.Builder builder =
+      new android.app.AlertDialog.Builder(this);
+    if (
+      original != null &&
+      original
+        .optString("kind")
+        .matches("Tasks|Notes|Bookmarks|Knowledge|Projects")
+    ) {
+      builder.setNeutralButton("Share", (d, w) -> {
+        android.content.Intent share = new android.content.Intent(
+          android.content.Intent.ACTION_SEND
+        )
+          .setType("text/plain")
+          .putExtra(
+            android.content.Intent.EXTRA_TEXT,
+            fields[0].getText().toString() +
+              "\n" +
+              fields[1].getText().toString()
+          );
+        startActivity(
+          android.content.Intent.createChooser(share, "Share record")
+        );
+      });
+    }
+    android.app.AlertDialog dialog = builder
       .setTitle(module)
       .setView(form)
       .setPositiveButton("Save", null)
@@ -593,6 +617,8 @@ public class Centra extends Activity {
         .setContentTitle("Centra")
         .setContentText(due + " due today")
         .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentIntent(Alerts.inbox(this))
+        .setAutoCancel(true)
         .setOnlyAlertOnce(true)
         .build()
     );
@@ -600,6 +626,20 @@ public class Centra extends Activity {
   }
 
   EditText email, password;
+
+  @Override
+  protected void onNewIntent(android.content.Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+    if (
+      intent.hasExtra("alert") ||
+      "centra://notifications".equals(intent.getDataString())
+    ) {
+      module = "Notifications";
+      if (workspace != null) workspace.inbox();
+      else render();
+    }
+  }
 
   public void onCreate(Bundle state) {
     super.onCreate(state);

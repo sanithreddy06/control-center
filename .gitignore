@@ -112,3 +112,9 @@ native/android/.gradle/
 *.p8
 *.mobileprovision
 *.provisionprofile
+
+# Private portable backups and local bank exports
+*.centra
+*.ofx
+*.qfx
+*.qif

@@ -6,6 +6,30 @@ import UniformTypeIdentifiers
 import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+  @MainActor static let sharedModel = Model()
+  @MainActor func application(_ application: NSApplication, open urls: [URL]) {
+    if urls.contains(where: { $0.absoluteString == "centra://notifications" }) { showInbox() }
+  }
+  @MainActor private func showInbox() {
+    let model = Self.sharedModel
+    model.module = "Notifications"
+    if model.token.isEmpty {
+      let alert = NSAlert()
+      alert.messageText = "Sign in from the Centra menu bar to open notifications."
+      alert.runModal()
+      return
+    }
+    WorkspaceWindow.shared.open(model, inbox: true)
+  }
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    withCompletionHandler handler: @escaping () -> Void
+  ) {
+    Task { @MainActor in
+      self.showInbox()
+      handler()
+    }
+  }
   func applicationDidFinishLaunching(_ notification: Notification) {
     UNUserNotificationCenter.current().delegate = self
     if FileManager.default.fileExists(
@@ -434,7 +458,7 @@ struct Entry: Codable, Identifiable {
   }
 }
 struct Workspace: View {
-  @StateObject private var model = Model()
+  @ObservedObject private var model = AppDelegate.sharedModel
   let modules =
     "Today Settings Tasks Notes Projects Habits Calendar Exams Bookmarks Knowledge Domains Sites Finance Budgets Goals Reminders Accounts Bills Subscriptions Milestones Vault Notifications Analytics"
     .components(separatedBy: " ")
@@ -589,6 +613,9 @@ struct Workspace: View {
                 }
               }
               Spacer()
+              if ["Tasks", "Notes", "Bookmarks", "Knowledge", "Projects"].contains(entry.kind) {
+                ShareLink(item: entry.title + "\n" + entry.detail)
+              }
               Button("Edit") {
                 model.module = entry.kind
                 model.editing = entry

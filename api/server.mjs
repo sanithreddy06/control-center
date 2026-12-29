@@ -1,3 +1,4 @@
+import { backups } from "./backup.mjs";
 import { automation } from "./automation.mjs";
 import { providers } from "./providers.mjs";
 import { tracker, reporting } from "./analytics.mjs";
@@ -70,7 +71,13 @@ app.get("/health", async (req, res) => {
   await sql("select 1");
   res.json({ ok: true });
 });
-await tracker(app, sql);
+app.get("/centra.js", (req, res) => {
+  res.set("Cross-Origin-Resource-Policy", "cross-origin");
+  res
+    .type("application/javascript")
+    .sendFile("centra.js", { root: import.meta.dirname });
+});
+await tracker(app, sql, db);
 app.use(
   (req, res, next) => {
     if (
@@ -187,8 +194,53 @@ await files(app, sql, db);
 providers(app, sql);
 await notifications(app, db, sql);
 await automation(app, sql);
+backups(app, db, sql);
+app.post("/settings/password", limit, async (req, res) => {
+  const { current, password } = req.body;
+  if (
+    typeof current !== "string" ||
+    typeof password !== "string" ||
+    password.length < 16 ||
+    password.length > 512 ||
+    current === password
+  )
+    return res.sendStatus(400);
+  const { owner, id } = req.session;
+  const user = (await sql("select hash from admin where id=?", owner)).rows[0];
+  if (!(await argon.verify(user.hash, current))) return res.sendStatus(403);
+  const digest = await argon.hash(password);
+  const tx = await db.transaction("write");
+  try {
+    const changed = await tx.execute({
+      sql: "update admin set hash=? where id=? and hash=?",
+      args: [digest, owner, user.hash],
+    });
+    if (!changed.rowsAffected) {
+      await tx.rollback();
+      return res.sendStatus(409);
+    }
+    await tx.execute({
+      sql: "delete from sessions where owner=? and id<>?",
+      args: [owner, id],
+    });
+    await tx.execute({ sql: "delete from recovery where id=?", args: [owner] });
+    await tx.execute({
+      sql: "insert into notifications values(?,?,'Security','Password updated. Other sessions revoked.',?,0)",
+      args: [randomUUID(), owner, Date.now()],
+    });
+    await tx.execute({
+      sql: "insert into audit values('password updated',?)",
+      args: [Date.now()],
+    });
+    await tx.commit();
+    res.json({ ok: true });
+  } finally {
+    tx.close();
+  }
+});
 app.post("/logout", async (req, res) => {
   await sql("delete from sessions where id=?", req.session.id);
+  await sql("insert into audit values('logout',?)", Date.now());
   res.clearCookie("centra", cookie).json({ ok: true });
 });
 app.post("/revoke", async (req, res) => {
@@ -211,7 +263,7 @@ app.get("/stats", async (req, res) =>
   res.json(
     (
       await sql(
-        "select site,event,count(*) total from visits where site in (select title from items where owner=? and kind=?) group by site,event",
+        "select i.title site,d.event,sum(d.total) total from daily_events d join items i on i.id=d.site where i.owner=? and i.kind=? and d.day>=cast(strftime('%s','now') as integer)/86400-29 group by i.id,d.event order by total desc limit 100",
         req.session.owner,
         "Sites",
       )
@@ -338,7 +390,18 @@ app.post("/import", async (req, res) => {
   if (commit === true && batch.length) await db.batch(batch, "write");
   res.json({ count: preview.length, duplicates: review, preview });
 });
-app.use((err, req, res, next) =>
-  res.headersSent ? next(err) : res.sendStatus(err.status === 400 ? 400 : 500),
-);
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = [400, 413, 415].includes(err.status) ? err.status : 500;
+  console.error(
+    JSON.stringify({
+      event: "api_error",
+      status,
+      method: req.method,
+      route: req.route?.path || "request",
+      at: Date.now(),
+    }),
+  );
+  res.sendStatus(status);
+});
 app.listen(Number(env.PORT || 4000));

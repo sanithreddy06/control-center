@@ -200,7 +200,7 @@ test("Private workspace integration", async (t) => {
       await call("items", { kind: "Sites", title: "https://example.invalid" })
     ).json()
   ).id;
-  const track = () =>
+  const track = (extra = {}) =>
     fetch("http://127.0.0.1:43898/collect", {
       method: "POST",
       headers: { Origin: "https://example.invalid" },
@@ -210,6 +210,7 @@ test("Private workspace integration", async (t) => {
         session: crypto.randomUUID(),
         visitor: crypto.randomUUID(),
         path: "/sample",
+        ...extra,
       }),
     });
   assert.equal((await track()).status, 403);
@@ -223,6 +224,52 @@ test("Private workspace integration", async (t) => {
     await call("traffic?until=" + (Date.now() + 1000))
   ).json();
   assert.equal(traffic.path[0].views, 1);
+  assert.equal((await track({ event: "invalid event" })).status, 400);
+  assert.equal((await track({ event: "signup" })).status, 204);
+  assert.equal(
+    (
+      await (
+        await call("traffic?group=event&until=" + (Date.now() + 1000))
+      ).json()
+    ).event.length,
+    2,
+  );
+  assert.equal(
+    (await (await call("traffic?from=1&until=2")).json()).path.length,
+    0,
+  );
+  assert.equal((await (await call("stats")).json()).length, 2);
+  const other = (
+    await (
+      await call("items", { kind: "Sites", title: "https://other.invalid" })
+    ).json()
+  ).id;
+  assert.equal((await track({ id: other })).status, 403);
+  await db.execute({
+    sql: "insert into events select ?,at,event,visitor,session,path,ref,device,browser,os,campaign,country,landing from events where event='pageview'",
+    args: [other],
+  });
+  await db.execute({
+    sql: "insert into events select site,1,event,visitor,session,path,ref,device,browser,os,campaign,country,landing from events where site=? and event='pageview'",
+    args: [other],
+  });
+  assert.equal(
+    (await db.execute("select sum(total) n from daily_events")).rows[0].n,
+    4,
+  );
+  const summary = await (await call("traffic/overview")).json();
+  assert.deepEqual(
+    summary.sites.map((x) => x.views),
+    [1, 1],
+  );
+  assert.equal(
+    (
+      await (
+        await call("traffic?site=" + site + "&until=" + (Date.now() + 1000))
+      ).json()
+    ).path[0].views,
+    1,
+  );
   const task = {
     kind: "Tasks",
     title: "Recurring",
@@ -275,6 +322,10 @@ test("Private workspace integration", async (t) => {
   );
   for (let i = 0; i < 2; i++)
     execFileSync(process.execPath, ["jobs.mjs"], { env });
+  assert.equal(
+    (await db.execute("select sum(total) n from daily_events")).rows[0].n,
+    3,
+  );
   const inbox = await (await call("notifications")).json();
   assert.equal(inbox.filter((x) => x.kind === "Vault").length, 0);
   assert.equal(inbox.length, 1);
@@ -315,6 +366,63 @@ test("Private workspace integration", async (t) => {
     (await (await call("automation/retry", { id: inbox[0].id })).json()).queued,
     0,
   );
+  const fixture = dir + "/provider.mjs";
+  writeFileSync(
+    fixture,
+    `
+  import {syncBuiltinESMExports} from "node:module"
+  import https from "node:https"
+  import {EventEmitter} from "node:events"
+  import dns from "node:dns/promises"
+  dns.lookup=async()=>({address:"192.0.2.3"})
+  https.request=(url,options,callback)=>{
+    if(url.hostname!=="example.invalid")throw Error("Unexpected fixture")
+    const request=new EventEmitter()
+    request.end=()=>callback({statusCode:Number(process.env.PROBE),resume(){},socket:{getPeerCertificate:()=>({valid_to:new Date(Date.now()+86400000*2).toUTCString()})}})
+    return request
+  }
+  syncBuiltinESMExports()
+  globalThis.fetch=async(url,opts)=>{
+    if(url!=="https://api.resend.com/emails"||!opts.headers["Idempotency-Key"]||JSON.parse(opts.body).to!=="test@example.invalid")throw Error("Unexpected mail")
+    return new Response("{}",{status:Number(process.env.MAIL)})
+  }
+  `,
+  );
+  const job = (name, params) =>
+    promisify(execFile)(
+      process.execPath,
+      ["--import", fixture, name + ".mjs"],
+      { env: { ...env, ...params } },
+    );
+  const mockSend = (MAIL) =>
+    job("jobs", {
+      MAIL: String(MAIL),
+      EMAIL_FROM: "test@example.invalid",
+      RESEND_API_KEY: "stub",
+    });
+  await mockSend(429);
+  const deliveries = async () =>
+    (await db.execute("select * from delivery where channel='email'")).rows;
+  assert.ok(
+    (await deliveries()).every(
+      (r) => r.status === "failed" && r.attempts === 1 && r.retry > Date.now(),
+    ),
+  );
+  await db.execute("update delivery set retry=0");
+  await mockSend(200);
+  await mockSend(200);
+  assert.ok(
+    (await deliveries()).every((r) => r.status === "sent" && r.attempts === 2),
+  );
+  for (const PROBE of ["503", "200", "200"])
+    await job("monitor", { PROBE, MONITOR_ORIGINS: "https://example.invalid" });
+  const health = (await (await call("traffic/overview")).json()).health[0];
+  assert.equal(health.samples, 3);
+  assert.equal(health.good, 2);
+  assert.ok(health.failure && health.success);
+  const notices = await (await call("notifications")).json();
+  assert.equal(notices.filter((n) => n.kind === "Sites").length, 2);
+  assert.equal(notices.filter((n) => n.kind === "TLS").length, 1);
   const entries = [];
   for (const amount of [500, -500])
     entries.push(
@@ -366,6 +474,74 @@ test("Private workspace integration", async (t) => {
     await (await call("login", { ...login, password: newPassword })).json()
   ).token;
   assert.ok(token);
+  const extra = (
+    await (await call("login", { ...login, password: newPassword })).json()
+  ).token;
+  const next = crypto.randomUUID();
+  assert.equal(
+    (await call("settings/password", { current: "invalid", password: next }))
+      .status,
+    403,
+  );
+  assert.equal(
+    (await call("settings/password", { current: newPassword, password: next }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await call("items", undefined, { Authorization: "Bearer " + extra }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await call("notifications/read", { through: Date.now() })).status,
+    200,
+  );
+  assert.ok((await (await call("notifications")).json()).every((x) => x.seen));
+  const secret = crypto.randomUUID();
+  const saved = await call("settings/backup", { secret });
+  assert.equal(saved.status, 200);
+  const { archive } = await saved.json();
+  assert.equal(
+    (await call("settings/backup", { secret: next, archive })).status,
+    422,
+  );
+  assert.equal(
+    (
+      await call("settings/backup", {
+        secret,
+        archive: archive.slice(0, -6) + "AAAAAA",
+      })
+    ).status,
+    422,
+  );
+  await db.execute({ sql: "delete from items where id=?", args: [other] });
+  await db.execute({
+    sql: "delete from attributes where item=?",
+    args: [other],
+  });
+  const preview = await (
+    await call("settings/backup", { secret, archive })
+  ).json();
+  assert.equal(preview.missing, 1);
+  assert.equal(
+    (
+      await db.execute({
+        sql: "select id from items where id=?",
+        args: [other],
+      })
+    ).rows.length,
+    0,
+  );
+  for (const missing of [1, 0])
+    assert.equal(
+      (
+        await (
+          await call("settings/backup", { secret, archive, commit: true })
+        ).json()
+      ).missing,
+      missing,
+    );
   db.close();
   assert.equal((await call("logout", {})).status, 200);
   assert.equal((await call("items")).status, 401);
