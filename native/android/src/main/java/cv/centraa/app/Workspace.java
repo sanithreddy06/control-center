@@ -143,7 +143,7 @@ final class Workspace {
         method = msg.getString("method");
       if (
         !path.matches(
-          "/(automation|items|settings|checks|stats|traffic|history|habits|notifications|transfer|providers|verify-site|unlock|vault|email|sessions|extract|import)([/?].*)?"
+          "/(local|automation|items|settings|checks|stats|traffic|history|habits|notifications|transfer|providers|verify-site|unlock|vault|email|sessions|extract|import)([/?].*)?"
         ) ||
         path.contains("..") ||
         !method.matches("GET|POST|DELETE")
@@ -158,11 +158,38 @@ final class Workspace {
       worker.execute(() -> {
         if (!open) return;
         try {
-          byte[] bytes = host.transfer(path, body, binary, method);
+          byte[] bytes;
+          if (path.equals("/local")) {
+            synchronized (host) {
+              if (method.equals("POST")) {
+                String prior = host.offline;
+                host.offline = text;
+                try {
+                  host.persist();
+                } catch (Exception e) {
+                  host.offline = prior;
+                  throw e;
+                }
+              }
+              bytes = (
+                host.offline.equals("{}")
+                  ? new JSONObject().put("items", host.safeRows()).toString()
+                  : host.offline
+              ).getBytes(StandardCharsets.UTF_8);
+            }
+          } else bytes = host.transfer(path, body, binary, method);
           reply(id, 200, Base64.encodeToString(bytes, Base64.NO_WRAP));
         } catch (Exception ex) {
           if (host.token.isEmpty()) host.runOnUiThread(dialog::dismiss);
-          else reply(id, host.conflict ? 409 : 400, "");
+          else reply(
+            id,
+            ex instanceof Centra.HTTPFailure
+              ? ((Centra.HTTPFailure) ex).status
+              : path.equals("/local")
+                ? 507
+                : 503,
+            ""
+          );
         }
       });
     } catch (Exception ignored) {

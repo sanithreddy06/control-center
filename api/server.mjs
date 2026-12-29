@@ -219,7 +219,15 @@ app.get("/stats", async (req, res) =>
   ),
 );
 app.post("/import", async (req, res) => {
-  const { csv, account, commit } = req.body;
+  const { csv, account, commit, include = [] } = req.body;
+  if (
+    !Array.isArray(include) ||
+    include.length > 1000 ||
+    include.some((v) => typeof v !== "string" || !/^[a-f0-9]{64}$/.test(v))
+  )
+    return res.sendStatus(400);
+  const selected = new Set(include);
+  const occurrences = new Map();
   if (typeof csv !== "string" || typeof account !== "string" || !account.trim())
     return res.sendStatus(400);
   let rows;
@@ -253,7 +261,7 @@ app.post("/import", async (req, res) => {
     merchant = "",
   } of rows) {
     const cents = Math.round(Number(amount) * 100);
-    const key = hash(
+    let key = hash(
       JSON.stringify([
         account.trim().toLowerCase(),
         date,
@@ -262,9 +270,26 @@ app.post("/import", async (req, res) => {
         description.toLowerCase(),
       ]),
     );
+    const occurrence = occurrences.get(key) || 0;
+    occurrences.set(key, occurrence + 1);
     if (seen.has(key)) {
-      review.push({ date, description, amount });
-      continue;
+      const alternative = hash(
+        JSON.stringify([key, "confirmed", occurrence, balance]),
+      );
+      const already = seen.has(alternative);
+      if (already || !selected.has(alternative)) {
+        review.push({
+          date,
+          description,
+          amount,
+          reference,
+          balance,
+          type,
+          choice: already ? "" : alternative,
+        });
+        continue;
+      }
+      key = alternative;
     }
     seen.add(key);
     const id = randomUUID();

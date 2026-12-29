@@ -68,8 +68,8 @@ export async function files(app, sql, db) {
           )
           .join("\n"),
       });
-    } catch {
-      res.sendStatus(422);
+    } catch (error) {
+      res.sendStatus(error.name === "PasswordException" ? 423 : 422);
     }
   });
   app.post(
@@ -281,6 +281,16 @@ export async function files(app, sql, db) {
     });
 }
 export async function extract(type, buffer) {
+  let password;
+  if (type === "locked-pdf") {
+    const n = buffer.readUInt16BE(0);
+    if (!n || n > 1024 || buffer.length <= n + 2)
+      throw Error("Invalid PDF envelope");
+    password = buffer.toString("utf8", 2, 2 + n);
+    buffer.fill(0, 2, 2 + n);
+    buffer = buffer.subarray(n + 2);
+    type = "pdf";
+  }
   if (!Buffer.isBuffer(buffer)) throw Error("Expected binary file");
   if (type === "xlsx") return readSheet(buffer);
   if (type !== "pdf") throw Error("Unsupported file");
@@ -288,6 +298,7 @@ export async function extract(type, buffer) {
   let worker;
   const task = getDocument({
     data: new Uint8Array(buffer),
+    password,
     isEvalSupported: false,
     standardFontDataUrl: fileURLToPath(
       new URL("./node_modules/pdfjs-dist/standard_fonts/", import.meta.url),

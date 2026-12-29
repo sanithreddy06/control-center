@@ -148,21 +148,25 @@ export async function records(app, db, sql) {
     )
       return res.sendStatus(400);
     const owner = req.session.owner,
-      item = id || randomUUID();
+      item = id || (body.localCreate && operation ? operation : randomUUID());
     const tx = await db.transaction("write");
     const run = (sql, ...args) => tx.execute({ sql, args });
     try {
       if (operation) {
         const prior = (
           await run(
-            "select item from changes where owner=? and operation=?",
+            "select item,at from changes where owner=? and operation=?",
             owner,
             operation,
           )
         ).rows[0];
         if (prior) {
           await tx.rollback();
-          return res.json({ id: prior.item, replayed: true });
+          return res.json({
+            id: prior.item,
+            updated: prior.at,
+            replayed: true,
+          });
         }
       }
       const previous = (
@@ -172,6 +176,7 @@ export async function records(app, db, sql) {
           item,
         )
       ).rows[0];
+      if (!id && previous) return res.sendStatus(409);
       if (id && !previous) return res.sendStatus(404);
       if (previous && (previous.kind !== kind || updated !== previous.updated))
         return res.sendStatus(409);
@@ -321,7 +326,10 @@ export async function records(app, db, sql) {
   app.delete("/items/:id", async (req, res) => {
     const id = req.params.id,
       owner = req.session.owner;
-    await db.batch(
+    const version = req.query.updated;
+    if (version !== undefined && !/^\d+$/.test(version))
+      return res.sendStatus(400);
+    const result = await db.batch(
       [
         "update attributes set project=null where project=?",
         "update revisions set project=null where project=?",
@@ -330,11 +338,19 @@ export async function records(app, db, sql) {
         "delete from habit_days where item=?",
         "delete from items where id=?",
       ].map((q) => ({
-        sql: q + " and exists(select 1 from items where id=? and owner=?)",
-        args: [id, id, owner],
+        sql:
+          q +
+          " and exists(select 1 from items where id=? and owner=? and (? is null or updated=?))",
+        args: [id, id, owner, version ?? null, version ?? null],
       })),
       "write",
     );
+    if (
+      !result.at(-1).rowsAffected &&
+      (await sql("select id from items where id=? and owner=?", id, owner)).rows
+        .length
+    )
+      return res.sendStatus(409);
     res.json({ ok: true });
   });
 }

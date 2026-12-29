@@ -226,8 +226,10 @@ public class Centra extends Activity {
         String ext = name
           .substring(name.lastIndexOf('.') + 1)
           .toLowerCase(java.util.Locale.ROOT);
-        if (!ext.matches("csv|pdf|xlsx")) throw new IOException();
-        String csv = ext.equals("csv")
+        if (
+          !ext.matches("csv|tsv|ofx|qfx|qif|pdf|xlsx")
+        ) throw new IOException();
+        String csv = ext.matches("csv|tsv|ofx|qfx|qif")
           ? new String(data, StandardCharsets.UTF_8)
           : new JSONObject(
               new String(
@@ -404,6 +406,11 @@ public class Centra extends Activity {
     button("New " + (module.equals("Today") ? "task" : module), v ->
       editor(null)
     );
+    if (workspacePending()) {
+      TextView hint = new TextView(this);
+      hint.setText("Open full workspace to sync edits");
+      column.addView(hint);
+    }
     button("Sync · " + pending.length() + " pending", v -> sync("", "", ""));
     if (conflict) button("Save conflicting change as copy", v ->
       sync("copy", "", "")
@@ -468,19 +475,50 @@ public class Centra extends Activity {
     super.onPause();
   }
 
-  void persist() throws Exception {
+  volatile String offline = "{}";
+
+  boolean workspacePending() {
+    try {
+      JSONArray q = new JSONObject(offline).optJSONArray("queue");
+      return q != null && q.length() > 0;
+    } catch (Exception e) {
+      return true;
+    }
+  }
+
+  static class HTTPFailure extends IOException {
+
+    final int status;
+
+    HTTPFailure(int status) {
+      this.status = status;
+    }
+  }
+
+  JSONArray safeRows() {
+    JSONArray safe = new JSONArray();
+    for (int i = 0; i < items.length(); i++) {
+      JSONObject row = items.optJSONObject(i);
+      if (
+        row != null &&
+        !row
+          .optString("kind")
+          .matches("Finance|Bills|Subscriptions|Accounts|Goals|Budgets|Vault")
+      ) safe.put(row);
+    }
+    return safe;
+  }
+
+  synchronized void persist() throws Exception {
     javax.crypto.Cipher c = javax.crypto.Cipher.getInstance(
       "AES/GCM/NoPadding"
     );
     c.init(javax.crypto.Cipher.ENCRYPT_MODE, deviceKey());
-    JSONArray safe = new JSONArray();
-    for (int i = 0; i < items.length(); i++) {
-      JSONObject row = items.getJSONObject(i);
-      if (row.optString("kind").matches("Tasks|Notes")) safe.put(row);
-    }
+    JSONArray safe = safeRows();
     JSONObject state = new JSONObject()
       .put("token", token)
       .put("pending", pending)
+      .put("offline", offline)
       .put("items", safe)
       .put("api", Config.API);
     byte[] bytes = c.doFinal(state.toString().getBytes(StandardCharsets.UTF_8));
@@ -515,6 +553,7 @@ public class Centra extends Activity {
       );
       if (Config.API.equals(state.getString("api"))) {
         if (state.has("pending")) pending = state.getJSONArray("pending");
+        offline = state.optString("offline", "{}");
         items = state.getJSONArray("items");
         token = state.getString("token");
       }
@@ -658,7 +697,10 @@ public class Centra extends Activity {
         items = new JSONArray();
         persist();
       }
-      if (c.getResponseCode() == 409) conflict = true;
+      if (c.getResponseCode() == 409 && workspace == null) conflict = true;
+      if (c.getResponseCode() >= 400) throw new HTTPFailure(
+        c.getResponseCode()
+      );
       try (
         InputStream in = c.getInputStream();
         ByteArrayOutputStream out = new ByteArrayOutputStream()
@@ -696,13 +738,20 @@ public class Centra extends Activity {
             row.put("done", 1 - row.optInt("done"));
             row.put("stage", row.optInt("done") == 1 ? "Done" : "Active");
           }
-          if (row.optString("kind").matches("Tasks|Notes")) {
+          if (
+            !row
+              .optString("kind")
+              .matches(
+                "Finance|Bills|Subscriptions|Accounts|Goals|Budgets|Vault"
+              )
+          ) {
             pending.put(row);
             persist();
           } else request("/items", row);
         }
         if (
-          action.equals("logout") && pending.length() > 0
+          action.equals("logout") &&
+          (pending.length() > 0 || workspacePending())
         ) throw new IOException();
         while (pending.length() > 0) {
           request("/items", pending.getJSONObject(0));
@@ -715,6 +764,7 @@ public class Centra extends Activity {
           } catch (Exception ignored) {}
           deleteFile("cache");
           deleteFile("cache.new");
+          offline = "{}";
           token = "";
           items = new JSONArray();
         } else {

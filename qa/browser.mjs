@@ -102,6 +102,16 @@ try {
   await importFile();
   await p.getByText(/1 possible duplicates skipped/).waitFor();
   await p.getByRole("button", { name: "Cancel" }).click();
+  await p.fill("#statement-password", "synthetic-test");
+  p.once("dialog", (dialog) => dialog.accept("Sample"));
+  await p
+    .locator("input[type=file]")
+    .first()
+    .setInputFiles("fixtures/synthetic-locked.pdf");
+  await p.getByRole("dialog").getByText(/Cafe/).waitFor();
+  assert.equal(await p.inputValue("#statement-password"), "");
+  await p.getByRole("button", { name: "Cancel" }).click();
+  console.log("Browser password-protected statement passed");
   await tab("Settings");
   await p.fill("[name=name]", "Testing");
   await p.getByText("Save preferences").click();

@@ -61,17 +61,25 @@ struct Entry: Codable, Identifiable {
   @Published var entries: [Entry] = []
   @Published var busy = false
   private let session = URLSession(configuration: .ephemeral)
+  private var cacheAccount: String {
+    #if CENTRA_QA
+      return "qa-" + cache.path
+    #else
+      return Bundle.main.object(forInfoDictionaryKey: "APIBase") as! String
+    #endif
+  }
   private var key: [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: "cv.centraa.mac",
-      kSecAttrAccount as String: Bundle.main.object(forInfoDictionaryKey: "APIBase") as! String,
+      kSecAttrAccount as String: cacheAccount,
     ]
   }
   private struct Snapshot: Codable {
     let token: String
     let entries: [Entry]
     let pending: [Entry]?
+    var workspace: String?
   }
   private var cache: URL {
     #if CENTRA_QA
@@ -93,16 +101,30 @@ struct Entry: Codable, Identifiable {
     else { return }
     token = snapshot.token
     entries = snapshot.entries
+    workspace = snapshot.workspace ?? "{}"
     pending = snapshot.pending ?? []
     localSecret = SymmetricKey(data: data)
+  }
+  var workspace = "{}"
+  var workspacePending: Bool {
+    let state = try? JSONSerialization.jsonObject(with: Data(workspace.utf8)) as? [String: Any]
+    return ((state?["queue"] as? [Any])?.count ?? 0) > 0
+  }
+  struct HTTPFailure: Error {
+    let status: Int
+    let data: Data
   }
   private var localSecret: SymmetricKey?
   func persist() throws {
     let secret = localSecret ?? SymmetricKey(size: .bits256)
     let plain = try JSONEncoder().encode(
       Snapshot(
-        token: token, entries: entries.filter { ["Notes", "Tasks"].contains($0.kind) },
-        pending: pending))
+        token: token,
+        entries: entries.filter {
+          !["Finance", "Bills", "Subscriptions", "Accounts", "Budgets", "Goals", "Vault"].contains(
+            $0.kind)
+        },
+        pending: pending, workspace: workspace))
     let encrypted = try AES.GCM.seal(plain, using: secret).combined!
     var record = key
     record[kSecValueData as String] = secret.withUnsafeBytes { Data($0) }
@@ -205,7 +227,9 @@ struct Entry: Codable, Identifiable {
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = false
     if statement {
-      panel.allowedContentTypes = [.pdf, .commaSeparatedText, UTType(filenameExtension: "xlsx")!]
+      panel.allowedContentTypes =
+        [.pdf, .commaSeparatedText]
+        + ["xlsx", "tsv", "ofx", "qfx", "qif"].compactMap { UTType(filenameExtension: $0) }
     }
     guard panel.runModal() == .OK, let url = panel.url else { return }
     work {
@@ -219,7 +243,7 @@ struct Entry: Codable, Identifiable {
       if statement {
         let ext = url.pathExtension.lowercased()
         var csv = String(data: bytes, encoding: .utf8) ?? ""
-        if ext != "csv" {
+        if ["pdf", "xlsx"].contains(ext) {
           let result = try await self.call("/extract/" + ext, bytes, true)
           csv = try JSONDecoder().decode([String: String].self, from: result)["csv"] ?? ""
         }
@@ -268,14 +292,16 @@ struct Entry: Codable, Identifiable {
     let (data, response) = try await session.data(for: r)
     if (response as? HTTPURLResponse)?.statusCode == 401 {
       token = ""
+      workspace = workspacePending ? workspace : "{}"
       entries = []
+      try? persist()
       documents = []
       locked = true
       alerts = []
     }
-    if (response as? HTTPURLResponse)?.statusCode == 409 { conflict = true }
+    if method == nil && (response as? HTTPURLResponse)?.statusCode == 409 { conflict = true }
     guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-      throw URLError(.badServerResponse)
+      throw HTTPFailure(status: (response as? HTTPURLResponse)?.statusCode ?? 503, data: data)
     }
     return data
   }
@@ -313,7 +339,7 @@ struct Entry: Codable, Identifiable {
           else { throw URLError(.cannotParseResponse) }
           token = session
         } else if action == "logout" {
-          guard pending.isEmpty else {
+          guard pending.isEmpty && !workspacePending else {
             message = "Sync pending changes before signing out."
             return
           }
@@ -329,6 +355,7 @@ struct Entry: Codable, Identifiable {
           account = ""
           due = ""
           amount = ""
+          workspace = "{}"
           localSecret = nil
           entries = []
           #if !CENTRA_QA
@@ -368,7 +395,9 @@ struct Entry: Codable, Identifiable {
             }
           }
           record.operation = UUID().uuidString
-          if ["Tasks", "Notes"].contains(record.kind) {
+          if !["Finance", "Bills", "Subscriptions", "Accounts", "Budgets", "Goals", "Vault"]
+            .contains(record.kind)
+          {
             pending.append(record)
             try persist()
           } else {
@@ -534,6 +563,7 @@ struct Workspace: View {
               model.amount = ""
             }
           }
+          if model.workspacePending { Text("Open full workspace to sync offline edits") }
           if !model.pending.isEmpty {
             Text("Pending: " + model.pending.map { $0.title }.joined(separator: ", ")).lineLimit(2)
           }

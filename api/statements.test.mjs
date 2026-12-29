@@ -67,3 +67,27 @@ test("PDF split columns, value dates and running balance", () => {
     ]),
   );
 });
+test("OFX SGML, QFX XML, QIF and alternate bank columns", () => {
+  const text =
+    "<OFX><CURDEF>INR<BANKTRANLIST><STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260413120000[5.5:IST]<TRNAMT>-52.40<FITID>001<NAME>A &amp; B<MEMO>Cafe</STMTTRN></BANKTRANLIST></OFX>";
+  const [row] = statementRows(text);
+  assert.equal(row.reference, "001");
+  assert.equal(row.description, "A & B · Cafe");
+  assert.equal(row.amount, "-52.40");
+  assert.equal(
+    statementRows(text.replace("INR", "INR</CURDEF>"))[0].date,
+    "2026-04-13",
+  );
+  assert.throws(() => statementRows(text.replace("INR", "USD")));
+  assert.throws(() => statementRows(text.replace("</STMTTRN>", "")));
+  assert.equal(
+    statementRows("!Type:Bank\nD15/04/2026\nT-42.00\nPCafe\n^")[0].merchant,
+    "Cafe",
+  );
+  assert.equal(
+    statementRows(
+      "Value Date|Transaction Details|Money Out|Money In\n12Apr26|Ride|45|",
+    )[0].amount,
+    "-45.00",
+  );
+});

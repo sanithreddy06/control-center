@@ -99,6 +99,7 @@ export default function Workspace({
   >([]);
   async function refresh() {
     set(await request("/items"));
+    if (embedded) return;
     monitor(await request("/checks"));
     report(await request("/stats"));
   }
@@ -128,6 +129,15 @@ export default function Workspace({
       .then(report)
       .catch(() => {});
   }, [setTheme]);
+  useEffect(() => {
+    if (!embedded) return;
+    const reload = () =>
+      request("/items")
+        .then(set)
+        .catch((e) => warn(e.message));
+    window.addEventListener("centra-refresh", reload);
+    return () => window.removeEventListener("centra-refresh", reload);
+  }, [embedded]);
   const [today] = useState(() =>
     new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
       .toISOString()
@@ -140,7 +150,9 @@ export default function Workspace({
     reference?: string;
     type?: string;
     balance?: string;
+    choice?: string;
   };
+  const [include, chooseDuplicates] = useState<string[]>([]);
   const [review, setReview] = useState<{
     account: string;
     csv: string;
@@ -505,26 +517,46 @@ export default function Workspace({
                   Export CSV
                 </button>
                 <label>
-                  Import CSV, XLSX or PDF
+                  PDF password, if required
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    id="statement-password"
+                    placeholder="Used once for extraction"
+                  />
+                </label>
+                <label>
+                  Import CSV, TSV, XLSX, PDF, OFX, QFX or QIF
                   <input
                     type="file"
-                    accept=".csv,.tsv,.xlsx,.pdf"
+                    accept=".csv,.tsv,.xlsx,.pdf,.ofx,.qfx,.qif"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       e.target.value = "";
+                      const input = document.querySelector<HTMLInputElement>(
+                        "#statement-password",
+                      )!;
+                      const password = input.value;
+                      input.value = "";
                       if (file)
                         run(async () => {
                           const account = bank || prompt("Account name");
                           if (!account) return;
                           const ext = file.name.split(".").pop()?.toLowerCase();
-                          const csv =
-                            ext === "csv" || ext === "tsv"
-                              ? await file.text()
-                              : (await upload("/extract/" + ext, file)).csv;
+                          const csv = [
+                            "csv",
+                            "tsv",
+                            "ofx",
+                            "qfx",
+                            "qif",
+                          ].includes(ext || "")
+                            ? await file.text()
+                            : (await statementFile(file, ext, password)).csv;
                           const preview = await request("/import", {
                             account,
                             csv,
                           });
+                          chooseDuplicates([]);
                           setReview({ ...preview, account, csv });
                         });
                     }}
@@ -565,7 +597,13 @@ export default function Workspace({
                   onClick={() =>
                     confirm("Delete this item?") &&
                     run(async () => {
-                      await request("/items/" + x.id, undefined, "DELETE");
+                      await request(
+                        "/items/" +
+                          x.id +
+                          (x.updated ? "?updated=" + x.updated : ""),
+                        undefined,
+                        "DELETE",
+                      );
                       await refresh();
                     })
                   }
@@ -582,29 +620,33 @@ export default function Workspace({
           <h2>Review {review.account}</h2>
           <p>
             {review.preview.length} new transactions ·{" "}
-            {review.duplicates.length} possible duplicates skipped
+            {review.duplicates.length - include.length} possible duplicates
+            skipped
           </p>
           <button onClick={() => setReview(null)}>Cancel</button>
           <button
             className="primary"
-            disabled={!review.preview.length}
+            disabled={!review.preview.length && !include.length}
             onClick={() => {
               setReview(null);
               run(async () => {
                 await request("/import", {
                   account: review.account,
                   csv: review.csv,
+                  include,
                   commit: true,
                 });
                 await refresh();
               });
             }}
           >
-            Import {review.preview.length}
+            Import {review.preview.length + include.length}
           </button>
           {[review.preview, review.duplicates].map((rows, i) => (
             <section key={i}>
-              {!!rows.length && <h3>{i ? "Skipped" : "New transactions"}</h3>}
+              {!!rows.length && (
+                <h3>{i ? "Possible duplicates" : "New transactions"}</h3>
+              )}
               {rows.map((row, j) => (
                 <article key={j}>
                   <div>
@@ -620,6 +662,22 @@ export default function Workspace({
                         .join(" · ")}
                     </small>
                   </div>
+                  {row.choice && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={include.includes(row.choice)}
+                        onChange={(e) =>
+                          chooseDuplicates(
+                            e.target.checked
+                              ? [...include, row.choice!]
+                              : include.filter((k) => k !== row.choice),
+                          )
+                        }
+                      />
+                      Separate transaction
+                    </label>
+                  )}
                   <strong>₹{row.amount}</strong>
                 </article>
               ))}
@@ -1026,13 +1084,28 @@ function Vault({
     </div>
   );
 }
-async function upload(path: string, file: File) {
+async function statementFile(
+  file: File,
+  ext: string | undefined,
+  password: string,
+) {
+  if (ext !== "pdf" || !password) return upload("/extract/" + ext, file);
+  const bytes = new TextEncoder().encode(password);
+  if (bytes.length > 1024) throw Error("PDF password is too long");
+  const size = new Uint8Array([bytes.length >> 8, bytes.length & 255]);
+  const body = new Blob([size, bytes, file]);
+  bytes.fill(0);
+  return upload("/extract/locked-pdf", body);
+}
+async function upload(path: string, file: Blob) {
   const res = await fetch(api + path, {
     credentials: "include",
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
     body: file,
   });
+  if (res.status === 423)
+    throw Error("Enter the PDF password and select the statement again.");
   if (!res.ok) throw Error("Upload failed. Check file size and layout.");
   return res.json();
 }
@@ -1105,6 +1178,11 @@ function Fields({ x, items }: { x: Partial<Item>; items: Item[] }) {
           key={k}
           name={k}
           aria-label={k}
+          list={
+            k === "category" && x.kind === "Finance"
+              ? "bank-categories"
+              : undefined
+          }
           placeholder={k}
           defaultValue={String(x[k] || "")}
         />
@@ -1157,6 +1235,27 @@ function Fields({ x, items }: { x: Partial<Item>; items: Item[] }) {
       {x.kind === "Accounts" && inputs("bank accountType")}
       {x.kind === "Finance" && (
         <>
+          <datalist id="bank-categories">
+            {[
+              ...new Set([
+                "Food",
+                "Shopping",
+                "Transport",
+                "Bills",
+                "Education",
+                "Entertainment",
+                "Health",
+                "Travel",
+                "Transfers",
+                "Other",
+                ...items
+                  .filter((i) => i.kind === "Finance" && i.category)
+                  .map((i) => String(i.category)),
+              ]),
+            ].map((c) => (
+              <option value={c} key={c} />
+            ))}
+          </datalist>
           {inputs("account reference merchant balance posting_date")}
           {select("type", [
             "",

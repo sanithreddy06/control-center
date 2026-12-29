@@ -27,7 +27,7 @@ window.centraResult = (id, status, data) => {
     ),
   );
 };
-window.fetch = async (url, options = {}) => {
+async function transport(url, options = {}) {
   const target = new URL(url);
   if (target.origin !== process.env.NEXT_PUBLIC_API_URL)
     throw Error("Unexpected destination");
@@ -38,10 +38,10 @@ window.fetch = async (url, options = {}) => {
   const id = ++sequence;
   const binary = options.body instanceof Blob;
   const body = binary ? await encode(options.body) : options.body || "";
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error("Request timed out"));
+      resolve(new Response(null, { status: 503 }));
     }, 60000);
     pending.set(id, (response) => {
       clearTimeout(timeout);
@@ -55,7 +55,115 @@ window.fetch = async (url, options = {}) => {
       binary,
     });
   });
+}
+import { offline } from "./offline.mjs";
+import { useState, useEffect } from "react";
+const api = process.env.NEXT_PUBLIC_API_URL;
+let update = () => {};
+const local = offline(
+  (path, method, data) =>
+    transport(api + path, { method, body: JSON.stringify(data) }),
+  (s) => update(s),
+);
+window.fetch = (url, options = {}) => {
+  const target = new URL(url);
+  if (
+    target.origin === api &&
+    (/^\/items(?:\/|$)/.test(target.pathname) || target.pathname === "/habits")
+  )
+    return local(
+      target.pathname + target.search,
+      options.method || "GET",
+      options.body && JSON.parse(options.body),
+    );
+  return transport(url, options);
 };
+function Sync() {
+  const [state, set] = useState(null);
+  const [error, warn] = useState("");
+  useEffect(() => {
+    update = set;
+    return () => {
+      update = () => {};
+    };
+  }, []);
+  async function sync(path, data) {
+    try {
+      warn("");
+      if (path) await local(path, "POST", data);
+      window.dispatchEvent(new Event("centra-refresh"));
+    } catch (e) {
+      warn(e.message);
+    }
+  }
+  useEffect(() => {
+    if (!state || state.issue || (state.online && !state.count)) return;
+    const retry = () => window.dispatchEvent(new Event("centra-refresh"));
+    const timer = setInterval(retry, 20000);
+    window.addEventListener("online", retry);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [state]);
+  if (!state) return null;
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        gap: 12,
+        alignItems: "center",
+        padding: "10px 16px",
+        fontSize: 13,
+        background: "var(--card)",
+        borderBottom: "1px solid var(--border)",
+      }}
+    >
+      <span role="status">
+        {error ||
+          state.issue ||
+          (state.online
+            ? "Connected"
+            : "Offline · using encrypted device data")}{" "}
+        · {state.count} pending
+      </span>
+      <button onClick={() => sync()}>Sync now</button>
+      <button
+        onClick={() => {
+          if (
+            confirm(
+              state.finance
+                ? "Remove cached financial records from this device?"
+                : "Keep financial records encrypted on this device for offline editing?",
+            )
+          )
+            sync("/finance-cache", {});
+        }}
+      >
+        Offline finance {state.finance ? "on" : "off"}
+      </button>
+      {state.issue && (
+        <>
+          {state.first.path === "/items" && state.first.method === "POST" && (
+            <button onClick={() => sync("/resolve", { copy: true })}>
+              Keep as copy
+            </button>
+          )}
+          <button
+            onClick={() =>
+              confirm(
+                "Discard this pending change and reload the server version?",
+              ) && sync("/resolve", {})
+            }
+          >
+            Discard change
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
 const urls = new Map();
 const create = URL.createObjectURL.bind(URL),
   release = URL.revokeObjectURL.bind(URL);
@@ -74,6 +182,7 @@ HTMLAnchorElement.prototype.click = function () {
 };
 createRoot(document.getElementById("root")).render(
   <ThemeProvider attribute="class" defaultTheme="dark">
+    <Sync />
     <Workspace embedded />
   </ThemeProvider>,
 );

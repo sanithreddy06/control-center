@@ -329,6 +329,20 @@ test("Private workspace integration", async (t) => {
       .length,
     2,
   );
+  const duplicateData = {
+    account: "Cash",
+    csv: "Date,Description,Amount\n2026-03-21,Cafe,-32\n2026-03-21,Cafe,-32",
+  };
+  const possible = await (await call("import", duplicateData)).json();
+  assert.equal(possible.duplicates.length, 1);
+  const confirmed = {
+    ...duplicateData,
+    commit: true,
+    include: [possible.duplicates[0].choice],
+  };
+  assert.equal((await (await call("import", confirmed)).json()).count, 2);
+  assert.equal((await (await call("import", confirmed)).json()).count, 0);
+  await (await import("../qa/offline.mjs")).exercise(token);
   const recovery = crypto.randomUUID(),
     newPassword = crypto.randomUUID();
   await db.execute({

@@ -45,6 +45,10 @@ with tempfile.TemporaryDirectory() as folder:
   tap(find('SAVE'));time.sleep(2)
   shell('am','force-stop','cv.centraa.app.qa');start()
   find('OfflineExample');print('encrypted offline relaunch passed',flush=True)
+  tap(find("Open full workspace"));time.sleep(2)
+  find("Offline ·");find("Open tasks")
+  print("Android offline workspace passed",flush=True)
+  shell('input','keyevent','KEYCODE_BACK');time.sleep(2)
   proc=server();time.sleep(1);tap(find('Sync'));time.sleep(1)
   find('0 pending');find('OfflineExample');print('queue sync passed')
  finally:

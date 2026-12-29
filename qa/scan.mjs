@@ -34,3 +34,18 @@ assert.deepEqual(
   ["-20.00", "15.00"],
 );
 console.log("PDF with blank debit and credit cells passed");
+const { readFile } = await import("node:fs/promises");
+const locked = await readFile(
+  new URL("./fixtures/synthetic-locked.pdf", import.meta.url),
+);
+await assert.rejects(extract("pdf", locked), { name: "PasswordException" });
+const password = Buffer.from("synthetic-test");
+const envelope = Buffer.concat([
+  Buffer.from([0, password.length]),
+  password,
+  locked,
+]);
+const unlocked = await extract("locked-pdf", envelope);
+assert.equal(unlocked[1][2], "-34.50");
+assert(envelope.subarray(2, 2 + password.length).every((v) => v === 0));
+console.log("Encrypted PDF pass");

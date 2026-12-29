@@ -17,8 +17,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>Centra</string>
 <key>CFBundleIdentifier</key><string>cv.centraa.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>3</string>
-<key>CFBundleShortVersionString</key><string>1.2</string>
+<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>1.3</string>
 <key>CFBundleIconFile</key><string>Centra.icns</string>
 <key>LSUIElement</key><true/>
 <key>APIBase</key><string>${API_BASE:-https://api.centraa.cv}</string>

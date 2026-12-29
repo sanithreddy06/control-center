@@ -8,6 +8,12 @@ const aliases = {
     "transdate",
     "transactiondatetime",
     "txndatetime",
+    "transactiondt",
+    "trndate",
+    "trandt",
+    "transactiondateandtime",
+    "dateandtime",
+    "txndt",
   ],
   posting_date: ["postingdate", "valuedate", "valuedt", "postdate"],
   description: [
@@ -20,6 +26,14 @@ const aliases = {
     "transactionparticulars",
     "txndetails",
     "transactionremarks",
+    "transactiondetails",
+    "transactionnarration",
+    "narrative",
+    "transactionparticular",
+    "trnparticulars",
+    "transactioninfo",
+    "memo",
+    "payeeandmemo",
   ],
   reference: [
     "reference",
@@ -30,6 +44,14 @@ const aliases = {
     "chqno",
     "chqrefno",
     "refnochequeno",
+    "refnochequenum",
+    "chqrefnumber",
+    "chequerefno",
+    "chequereferenceno",
+    "transactionreference",
+    "bankreferenceno",
+    "instrumentno",
+    "chqnorefno",
     "utr",
     "transactionid",
     "transactionrefno",
@@ -55,6 +77,12 @@ const aliases = {
     "debitamt",
     "debitinr",
     "withdrawaldr",
+    "withdrawaldramount",
+    "debitdr",
+    "debitwithdrawal",
+    "paidout",
+    "moneyout",
+    "withdrawalamountinr",
     "dr",
     "debits",
   ],
@@ -68,6 +96,11 @@ const aliases = {
     "creditamt",
     "creditinr",
     "depositcr",
+    "creditcr",
+    "creditdeposit",
+    "paidin",
+    "moneyin",
+    "depositamountinr",
     "cr",
     "credits",
   ],
@@ -80,7 +113,8 @@ const aliases = {
     "txntype",
     "direction",
     "type",
-    "transactionmode",
+    "drcrindicator",
+    "creditdebitindicator",
   ],
   balance: [
     "balance",
@@ -90,6 +124,10 @@ const aliases = {
     "balanceinr",
     "balanceinrs",
     "balanceamount",
+    "closingbalanceinr",
+    "runningbalanceinr",
+    "balanceaftertransaction",
+    "balanceaftertxn",
   ],
   category: ["category"],
   currency: ["currency", "ccy"],
@@ -109,7 +147,7 @@ const header = (s) =>
       .replace(/[^a-z]/g, ""),
   );
 const isHeader = (keys) =>
-  keys.includes("date") &&
+  (keys.includes("date") || keys.includes("posting_date")) &&
   keys.includes("description") &&
   keys.some((k) => ["debit", "credit", "amount"].includes(k));
 const invalid = (message) => {
@@ -118,6 +156,9 @@ const invalid = (message) => {
 export function bankDate(value) {
   const input = String(value)
     .trim()
+    .replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3")
+    .replace(/^(\d{1,2})([a-z]{3})(\d{2,4})$/i, "$1-$2-$3")
+    .replace(/^(\d{1,2}[-./]\d{1,2}[-./]\d{2,4})[,]/, "$1")
     .replace(/(?:T|\s+)\d\d?:\d\d(?::\d\d)?(?:\s*[ap]m)?$/i, "");
   const match = input.match(
     /^(\d{1,4})[-/. ]([a-z]{3,9}|\d{1,2})[-/. ](\d{2}|\d{4})$/i,
@@ -230,6 +271,9 @@ function normalize(row) {
   };
 }
 export function statementRows(csv) {
+  if (/^(?:OFXHEADER:|<OFX>|<\?xml|<\?OFX)/i.test(csv.trimStart()))
+    return ofx(csv);
+  if (/^!Type:/i.test(csv.trimStart())) return qif(csv);
   let matrix, index, keys;
   for (const delimiter of [",", "\t", ";", "|"]) {
     try {
@@ -262,11 +306,19 @@ export function statementRows(csv) {
       line.map(header).join("|") === keys.join("|")
     )
       continue;
+    if (
+      /^(opening balance|closing balance|total|grand total|statement summary|balance brought forward)$/i.test(
+        line.find((x) => x.trim()) || "",
+      ) &&
+      !/^\d/.test(line[keys.indexOf("date")] || "")
+    )
+      continue;
     if (line.length !== keys.length) invalid("Column count at row " + (n + 1));
     const row = Object.fromEntries(
       keys.flatMap((k, i) => (k ? [[k, line[i].trim()]] : [])),
     );
     try {
+      if (!keys.includes("date")) row.date = row.posting_date;
       rows.push(normalize(row));
     } catch (e) {
       invalid("Row " + (n + 1) + " · " + e.message);
@@ -298,7 +350,21 @@ export function pdfRows(lines) {
   ];
   let balance = false,
     split = false;
+  const grouped = [];
   for (const raw of lines) {
+    const current = raw.trim();
+    const prev = grouped.at(-1) || "";
+    if (
+      /^\d{1,4}[-/.]/.test(prev) &&
+      !/^\d{1,4}[-/.]/.test(current) &&
+      !/[0-9]\.\d{2}/.test(prev) &&
+      /\d\.\d{2}/.test(current) &&
+      !/^\s*(?:total|closing balance|opening balance)/i.test(current)
+    ) {
+      grouped[grouped.length - 1] = prev + " " + current;
+    } else if (current) grouped.push(current);
+  }
+  for (const raw of grouped) {
     let line = raw.replace(/\s+/g, " ").trim();
     if (!line || /^page\s+\d+(?:\s+(?:of|\/)\s*\d+)?$/i.test(line)) continue;
     if (
@@ -316,6 +382,7 @@ export function pdfRows(lines) {
     )
       continue;
     const date = /^(\d{1,4}[-./](?:\d{1,2}|[a-z]{3})[-./]\d{2,4})\s+/i;
+    line = line.replace(/^(\d{1,2}) ([a-z]{3}) (\d{4}) /i, "$1-$2-$3 ");
     const first = line.match(date);
     if (!first) invalid("Unrecognized statement line");
     line = line.slice(first[0].length);
@@ -361,5 +428,89 @@ export function pdfRows(lines) {
       second ? bankDate(second[1]) : "",
     ]);
   }
+  return rows;
+}
+
+// Only read transaction fields. Never interpret XML entities or resolve URLs.
+function ofx(text) {
+  if (/<!DOCTYPE|<!ENTITY/i.test(text)) invalid("Unsupported XML declaration");
+  const field = (block, key) =>
+    block
+      .match(new RegExp("<" + key + ">([^<\\r\\n]*)", "i"))?.[1]
+      .trim()
+      .replaceAll("&amp;", "&")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">") || "";
+  const currencies = [...text.matchAll(/<CURDEF>\s*([a-z]+)/gi)];
+  if (
+    !currencies.length ||
+    currencies.some((x) => x[1].toUpperCase() !== "INR")
+  )
+    invalid("Expected INR statement");
+  if ([...text.matchAll(/<BANKTRANLIST>/gi)].length !== 1)
+    invalid("Import one account at a time");
+  const blocks = text.split(/<STMTTRN>/i).slice(1);
+  if (!blocks.length || blocks.length > 1000)
+    invalid("Expected 1 to 1000 records");
+  const date = (value) => {
+    if (!/^\d{8}(?:\d{6}(?:\.\d+)?(?:\[[^\]]*\])?)?$/.test(value))
+      invalid("Invalid OFX date");
+    return (
+      value.slice(0, 4) + "-" + value.slice(4, 6) + "-" + value.slice(6, 8)
+    );
+  };
+  return blocks.map((block) => {
+    if (!/<\/STMTTRN>/i.test(block)) invalid("Incomplete OFX transaction");
+    const get = (k) => field(block.split(/<\/STMTTRN>/i)[0], k);
+    const merchant = get("NAME"),
+      memo = get("MEMO"),
+      posted = date(get("DTPOSTED"));
+    const amount = get("TRNAMT");
+    if (!amount) invalid("Missing transaction amount");
+    return normalize({
+      date: get("DTUSER") ? date(get("DTUSER")) : posted,
+      posting_date: posted,
+      merchant,
+      description: [...new Set([merchant, memo].filter(Boolean))].join(" · "),
+      amount,
+      reference: get("FITID") || get("CHECKNUM"),
+      direction: get("TRNTYPE") === "XFER" ? "transfer" : "",
+      currency: get("CURSYM") || "INR",
+    });
+  });
+}
+function qif(text) {
+  const rows = [];
+  let row = {};
+  for (const line of text.trim().split(/\r\n?|\n/)) {
+    if (!line.trim()) continue;
+    if (line.startsWith("!")) {
+      if (!/^!Type:(Bank|Cash|CCard)$/i.test(line) || rows.length)
+        invalid("Expected one QIF bank, cash or card account");
+      continue;
+    }
+    if (line === "^") {
+      if (rows.length >= 1000) invalid("Too many records");
+      rows.push(
+        normalize({
+          date: row.D,
+          description: [row.P, row.M].filter(Boolean).join(" · "),
+          amount: row.T,
+          merchant: row.P || "",
+          category: row.L || "Other",
+          reference: row.N || "",
+        }),
+      );
+      row = {};
+    } else {
+      const key = line[0];
+      if ("SE$%".includes(key))
+        invalid("Split QIF transactions require a CSV export");
+      if (row[key] !== undefined) invalid("Duplicate QIF field");
+      row[key] = line.slice(1).trim();
+    }
+  }
+  if (Object.keys(row).length || !rows.length)
+    invalid("Incomplete QIF statement");
   return rows;
 }

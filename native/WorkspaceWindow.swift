@@ -45,6 +45,25 @@ final class WorkspaceWindow: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
     model = nil
   }
   #if CENTRA_QA
+    var disconnected = false
+    func testEdit() async throws -> Bool {
+      guard let web = panel?.contentView as? WKWebView else { return false }
+      _ = try await web.evaluateJavaScript(
+        """
+        void fetch('https://api.centraa.cv/items',{method:'POST',body:JSON.stringify({kind:'Projects',title:'Offline project'})}).then(r=>window.testSaved=r.ok).catch(e=>window.testFailure=e.message)
+        """)
+      for _ in 0..<80 {
+        if let result = try await web.evaluateJavaScript(
+          "window.testSaved || window.testFailure || false") as? Bool
+        {
+          if result { return true }
+        } else {
+          return false
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+      }
+      return false
+    }
     func testDashboard() async throws -> Bool {
       guard let web = panel?.contentView as? WKWebView else { return false }
       for _ in 0..<80 {
@@ -95,7 +114,7 @@ final class WorkspaceWindow: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
       let method = obj["method"] as? String, ["GET", "POST", "DELETE"].contains(method),
       path.range(
         of:
-          "^/(automation|items|checks|stats|traffic|settings|history|habits|notifications|transfer|verify-site|providers|unlock|vault|sessions|email|import|extract)([/?]|$)",
+          "^/(local|automation|items|checks|stats|traffic|settings|history|habits|notifications|transfer|verify-site|providers|unlock|vault|sessions|email|import|extract)([/?]|$)",
         options: .regularExpression) != nil, !path.contains(".."), let text = obj["body"] as? String
     else { return }
     let binary = obj["binary"] as? Bool == true
@@ -103,9 +122,36 @@ final class WorkspaceWindow: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
     Task {
       var code = 200
       var result = Data()
-      do { result = try await model.call(path, data, binary, method) } catch {
-        code = model.token.isEmpty ? 401 : (model.conflict ? 409 : 400)
-      }
+      do {
+        if path == "/local" {
+          if method == "POST" {
+            let previous = model.workspace
+            model.workspace = text
+            do { try model.persist() } catch {
+              model.workspace = previous
+              throw error
+            }
+          }
+          if model.workspace == "{}" {
+            result = try JSONEncoder().encode([
+              "items": model.entries.filter {
+                !["Accounts", "Finance", "Budgets", "Bills", "Subscriptions", "Goals", "Vault"]
+                  .contains($0.kind)
+              }
+            ])
+          } else {
+            result = Data(model.workspace.utf8)
+          }
+        } else {
+          #if CENTRA_QA
+            if disconnected { throw URLError(.notConnectedToInternet) }
+          #endif
+          result = try await model.call(path, data, binary, method)
+        }
+      } catch let failure as Model.HTTPFailure {
+        code = failure.status
+        result = failure.data
+      } catch { code = path == "/local" ? 507 : 503 }
       if code == 401 {
         close()
         return
